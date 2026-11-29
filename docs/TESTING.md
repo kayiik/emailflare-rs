@@ -1,0 +1,113 @@
+# Testing
+
+There are two independent suites. Both are black-box: they only use HTTP, a
+WebSocket, and a local webhook receiver, exactly like a real client.
+
+| Suite | Location | What it proves |
+| --- | --- | --- |
+| API/functional | `tests/e2e.py` | 152 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
+| Browser | `tests/browser/` | The dashboard works in real Chrome: setup, inbox, sending, 2FA, invites, password reset |
+
+## API/functional suite
+
+Requirements: Python 3.9+, `requests`, `websockets`; a running server with a
+fresh database; port `8799` free for the local webhook receiver.
+
+```bash
+# terminal 1
+rm -rf data
+cargo run
+
+# terminal 2
+pip install requests websockets
+python3 tests/e2e.py
+```
+
+Expected output ends with:
+
+```
+=== 152/152 checks passed, 0 failed ===
+```
+
+The script exits non-zero if any check fails and prints the failing name plus a
+truncated response body. Environment overrides:
+
+- `E2E_BASE` — server origin (default `http://127.0.0.1:8788`)
+- `E2E_DB` — SQLite file used for direct assertions (default `data/emailflare.db`)
+
+The suite deletes nothing between runs; start from a fresh database every time
+(setup only succeeds once).
+
+### Coverage
+
+| Area | Checks |
+| --- | --- |
+| Health, setup status, setup, login/logout, bad password, change password | session lifecycle and validation |
+| TOTP | setup secret, enable + 8 backup codes, login blocked without code, code login, backup-code login, single-use enforcement, disable |
+| Domains | create, auto-verify, detail, DNS records, verify endpoint, catalog, invalid name |
+| API keys | live/test prefixes, global and domain-scoped keys, revoke, invalid key rejection |
+| Sending | plain, template by slug, variables, multiple recipients, idempotency replay, test-key capture + rendered body, tracking pixel, click redirect, suppression refusal, list send, unsubscribe token/page/POST, domain-scope allow/deny, scheduled `sendAt` |
+| Logs and stats | list, detail, status filter, search, stats ranges |
+| Templates | seeded list, themes, create, detail by slug, update, preview with variables, delete by slug |
+| Test mailbox | detail, delete one, clear all |
+| Suppressions | add, search, delete, import, CSV export |
+| Lists | create, delete |
+| Inbox | create, duplicate rejection, list, update, routing, members add/list, second inbox |
+| Inbound | raw message accepted, thread creation, thread list/detail/counts/search/inbox filter, read/unread, star persistence, reply threading, attachment metadata + on-disk file |
+| People | creation, counts, detail, thread view, mark read, search |
+| Bounce/complaint | DSN classified as bounce and suppressed, ARF classified as complaint and suppressed |
+| Compose | reply delivery, outbound message in thread, `sent_inbox_emails` row |
+| Inbox templates | create, update, delete |
+| Sequences | create, enroll, scheduler sends step 1 and step 2, enrollment completes, delete |
+| Webhooks | create with secret, delivery, HMAC signature, event header, JSON envelope, delete |
+| Push | subscribe, list, delete (storage only) |
+| Playground | send through the dashboard endpoint |
+| Cloudflare status | reports `log` driver |
+| Audit | entries recorded for mutating actions |
+| Errors | unknown API path returns JSON 404 |
+| Dashboard | `/` serves the SPA |
+| Invites/users | create, inspect, accept, member session, member permissions, reuse rejection, list, update, delete |
+| Member scoping | assigned inboxes visible, unassigned inboxes hidden, search and counts respect scope |
+| WebSocket | connects with the session cookie, receives `connected`, receives `new_email` for an inbound message, and only receives events for assigned inboxes |
+| Password reset | forgot returns generic response, invalid token rejected |
+| Scheduler | scheduled send delivered after the 15 s tick |
+
+### Deliberately not covered offline
+
+- Real delivery through Cloudflare Email Sending (requires `CF_API_TOKEN` and
+  `CF_ACCOUNT_ID`; see [CLOUDFLARE.md](CLOUDFLARE.md))
+- Live DNS verification (the suite uses `AUTO_VERIFY_DOMAINS=1`)
+- Cloudflare Email Routing (inbound is tested through `POST /api/inbound`)
+- Web Push encryption/delivery (subscriptions are stored; no VAPID sender)
+- Browser push permission prompts and service-worker delivery
+
+## Browser suite
+
+See [tests/browser/README.md](../tests/browser/README.md) for prerequisites,
+the required run order, and the `LOGFILE` requirement for the password-reset
+script. The short version:
+
+```bash
+cd tests/browser
+npm install
+node test.js          # fresh database
+```
+
+The scripts assert UI state and write screenshots to
+`tests/browser/screenshots/`. They fail on any page error other than the
+expected pre-login `/api/auth/me` 401.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` builds the project, starts the server against a
+temporary database, and runs the API suite on every push. Browser tests are not
+run in CI because they need Chrome and a fixed run order; run them locally
+before releasing.
+
+## Adding checks
+
+Add API checks to `tests/e2e.py` with the `check(name, condition, detail)`
+helper. Keep the suite order-dependent only where the flow requires it (setup,
+scheduler waits). Prefer asserting through the public API; use the `scalar()`
+helper for database facts that the API does not expose (for example the
+unsubscribe suppression reason or the sequence enrollment status).

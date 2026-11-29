@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      BIND: 127.0.0.1:8788
+      PUBLIC_URL: http://127.0.0.1:8788
+      DATABASE_URL: sqlite://data/emailflare.db?mode=rwc
+      DATA_DIR: ./data
+      SESSION_SECRET: ci-session-secret-not-for-production
+      MAIL_DRIVER: log
+      AUTO_VERIFY_DOMAINS: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: pip install requests websockets
+
+      - name: Start server
+        run: |
+          rm -rf data
+          ./target/debug/emailflare > /tmp/emailflare.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8788/health > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not start"
+          cat /tmp/emailflare.log
+          exit 1
+
+      - name: Run functional suite
+        run: python3 tests/e2e.py
+
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-log
+          path: /tmp/emailflare.log

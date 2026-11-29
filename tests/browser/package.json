@@ -1,0 +1,15 @@
+{
+  "name": "emailflare-browser-tests",
+  "private": true,
+  "description": "Browser end-to-end tests for the EmailFlare Rust dashboard",
+  "scripts": {
+    "test:main": "node test.js",
+    "test:totp": "node test2.js",
+    "test:admin": "node test3.js",
+    "test:password": "node test4.js",
+    "test:lists": "node test5.js"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.11.1"
+  }
+}

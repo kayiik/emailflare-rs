@@ -1,0 +1,184 @@
+# EmailFlare — Rust rebuild
+
+A from-scratch Rust implementation of [EmailFlare](https://github.com/0xdps/emailflare):
+the transactional sending API **and** the shared team inbox, in one binary.
+
+- **axum** HTTP server, **SQLite** storage (via sqlx), **tokio** runtime
+- No Node.js, no pnpm, no Cloudflare account required to run locally
+- Same database schema and the same REST contract as the upstream TypeScript app
+- Single static binary, single process, single file database
+- Minimal built-in dashboard (vanilla HTML/JS, no build step) at `/`
+
+```bash
+cargo run
+# → http://127.0.0.1:8788
+```
+
+## Features
+
+- **Transactional API** — `POST /v1/send` with templates, variables, multiple
+  recipients, idempotency keys, scheduled delivery, suppression checks,
+  open/click tracking, and RFC 8058 unsubscribe headers.
+- **Shared inbox** — multiple inboxes, threaded conversations, people,
+  compose/reply, attachments, inbox templates, and multi-step sequences.
+- **Inbound mail** — raw RFC-822 ingestion with threading, attachment storage,
+  bounce classification, and complaint (ARF) handling.
+- **Operations** — domains, API keys with domain scoping, delivery logs, stats,
+  suppression lists, webhooks with HMAC signatures, audit log, team invites,
+  TOTP two-factor auth, and live WebSocket notifications.
+- **Offline-first** — the default `log` mail driver records every send and logs
+  the message, so setup → send → inbox works with no external services.
+
+## Quickstart
+
+```bash
+cp .env.example .env          # optional; defaults work out of the box
+cargo run
+
+# 1. Create the admin account (first run only)
+curl -c jar -X POST localhost:8788/api/setup \
+  -H 'content-type: application/json' \
+  -d '{"name":"Admin","email":"admin@example.com","password":"password123"}'
+
+# 2. Register a sending domain
+curl -b jar -X POST localhost:8788/api/domains \
+  -H 'content-type: application/json' -d '{"name":"mail.example.com"}'
+
+# 3. Mint an API key (the raw key is returned once)
+curl -b jar -X POST localhost:8788/api/keys \
+  -H 'content-type: application/json' \
+  -d '{"name":"Local","type":"live","scope":"global"}'
+
+# 4. Send
+curl -X POST localhost:8788/v1/send \
+  -H 'Authorization: Bearer eflive_…' -H 'content-type: application/json' \
+  -d '{"from":"hello@mail.example.com","to":"you@example.com",
+       "subject":"Welcome","templateSlug":"welcome",
+       "variables":{"name":"Alex","actionUrl":"https://example.com"}}'
+
+# 5. Create a shared inbox and deliver inbound mail to it
+curl -b jar -X POST localhost:8788/api/inbox/inboxes \
+  -H 'content-type: application/json' -d '{"email":"support@mail.example.com"}'
+
+curl -X POST localhost:8788/api/inbound \
+  -H 'content-type: message/rfc822' --data-binary @message.eml
+```
+
+Then open <http://localhost:8788> and sign in. With `MAIL_DRIVER=log`,
+password-reset links are printed to the server log instead of being emailed.
+
+## Configuration
+
+All settings are environment variables (a `.env` file is loaded when present).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BIND` | `127.0.0.1:8788` | Listen address |
+| `DATABASE_URL` | `sqlite://data/emailflare.db?mode=rwc` | SQLite database; created and migrated on start |
+| `DATA_DIR` | `data` | Attachments and uploaded bodies |
+| `SESSION_SECRET` | random per boot | HS256 secret for `ef_session` cookies; set it in production |
+| `PUBLIC_URL` | `http://localhost:8788` | Origin used in tracking, unsubscribe, and reset links |
+| `MAIL_DRIVER` | `auto` | `log`, `cloudflare`, or `auto` (Cloudflare when credentials exist) |
+| `CF_API_TOKEN` | — | Cloudflare API token (Email Sending + zone read) |
+| `CF_ACCOUNT_ID` | — | Cloudflare account id |
+| `CF_DAILY_LIMIT` | `1000` | Displayed/reporting limit in stats |
+| `INBOUND_SECRET` | — | If set, `POST /api/inbound` requires `X-EmailFlare-Secret` |
+| `AUTO_VERIFY_DOMAINS` | `false` | Treat domains as verified without DNS (local only) |
+| `STATIC_DIR` | `static` | Dashboard assets directory |
+| `RUST_LOG` | `emailflare=info,tower_http=info` | Log filter |
+
+The checked-in `.env` uses port **8788** because 8787 is commonly taken on dev
+machines. Change `BIND` and `PUBLIC_URL` together.
+
+## Documentation
+
+- [API reference](docs/API.md) — every endpoint, payload, and response shape
+- [Testing](docs/TESTING.md) — what is covered and how to run the suites
+- [Cloudflare setup](docs/CLOUDFLARE.md) — real delivery, inbound routing,
+  and the checklist for testing with live credentials
+- [Architecture](docs/ARCHITECTURE.md) — modules, request flow, scheduler,
+  storage layout
+
+## Testing
+
+Two independent suites:
+
+```bash
+# API/functional: 152 black-box checks, fresh database
+rm -rf data && cargo run            # terminal 1
+pip install requests websockets
+python3 tests/e2e.py                # terminal 2
+
+# Browser E2E (real Chrome via puppeteer-core)
+cd tests/browser && npm install && node test.js
+```
+
+See [docs/TESTING.md](docs/TESTING.md) for the coverage matrix and the order in
+which the browser scripts must run.
+
+## Project layout
+
+```
+src/
+  main.rs            startup, background scheduler
+  config.rs          environment configuration
+  db.rs              SQLite pool + migrations
+  auth.rs            sessions, API keys, password hashing
+  send.rs            send pipeline (templates, suppression, scheduling, tracking)
+  mailer.rs          log + Cloudflare Email Sending drivers
+  inbound.rs         RFC-822 parsing, threading, bounces, complaints, attachments
+  render.rs          template variables, layout wrapper, tracking instrumentation
+  webhooks.rs        signed outbound webhooks
+  totp.rs            RFC 6238 TOTP + backup codes
+  threading.rs       message-id / references threading
+  routes/            one module per API area
+static/              dashboard SPA (index.html, app.js, style.css)
+migrations/          SQL schema
+tests/               functional and browser test suites
+docs/                API, testing, Cloudflare, architecture notes
+```
+
+## What is ported
+
+| Area | Upstream | This rebuild |
+| --- | --- | --- |
+| HTTP API | Hono on Workers | axum 0.8 |
+| Database | D1 (SQLite dialect) | SQLite via sqlx, same schema |
+| Attachments / raw bodies | R2 | `DATA_DIR` filesystem |
+| Rate limits / reset tokens | KV | SQLite tables + in-process limiter |
+| Scheduled sends | Queues + cron | tokio background scheduler (15 s tick) |
+| Sequences | Queues + cron | same scheduler, `next_at` column |
+| Live inbox updates | Durable Object + WebSocket | in-process broadcast + WebSocket |
+| Passwords | PBKDF2-SHA256, `$pbkdf2-sha256$v=1$…` | identical format (compatible hashes) |
+| Sessions | JWT HS256 cookie | JWT HS256 cookie (`ef_session`) |
+| Templates | 50 React Email layouts | 12 seeded HTML templates + generic layout wrapper |
+| Dashboard UI | Next.js / React | minimal vanilla-JS SPA (`static/`) |
+| TOTP | `worker/inbox/lib/totp.ts` | RFC 6238 SHA-1, 6 digits, 30 s + backup codes |
+| Invites | `/api/invites/:token` | admin invite creation, token accept, session on accept |
+| Push subscriptions | Web Push (VAPID) | storage + list/delete endpoints (delivery sender not included) |
+| Inbound mail | Cloudflare Email Worker | `POST /api/inbound` (raw RFC-822) |
+
+### Deliberate differences
+
+- **Minimal dashboard.** The upstream Next.js UI is not reproduced; `static/`
+  is a small vanilla-JS SPA for the core flows (setup/login, forgot/reset
+  password, inbox + reply, people, logs, suppressions, stats, domains, keys,
+  templates, lists, playground, settings with 2FA + team invites + password
+  change, webhooks, audit log, users, and the `/invite?token=…` accept page).
+- **Log mail driver by default.** Without Cloudflare credentials, sends are
+  recorded in `email_logs` and logged, so the whole flow is testable offline.
+  Password-reset links are written to the log in this mode (useful locally;
+  switch to the Cloudflare driver in production).
+- **Inbound is a webhook**, not an Email Routing worker. Point your MTA or
+  Cloudflare Email Routing at `POST /api/inbound` with the raw message body.
+- **Web Push delivery is not included** — subscriptions are stored, but sending
+  encrypted push payloads needs a VAPID sender.
+- **DNS records are guidance**, not provisioning. With Cloudflare credentials
+  the zone is looked up, but SPF/DKIM/DMARC records must be created in the
+  Cloudflare dashboard (see [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md)).
+
+## License
+
+The upstream project is Elastic License 2.0. This reimplementation is provided
+for self-hosting and study; check the upstream license before offering it as a
+hosted service.

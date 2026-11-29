@@ -1,0 +1,25 @@
+# Build output
+/target
+
+# Runtime state (database, attachments, raw bodies)
+/data
+*.db
+*.db-shm
+*.db-wal
+
+# Local configuration and secrets
+.env
+.env.local
+
+# Test artifacts
+tests/browser/node_modules
+tests/browser/screenshots
+__pycache__/
+*.pyc
+.venv/
+*.log
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/

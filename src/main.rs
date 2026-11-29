@@ -1,0 +1,194 @@
+mod audit;
+mod auth;
+mod config;
+mod db;
+mod error;
+mod inbound;
+mod mailer;
+mod models;
+mod render;
+mod routes;
+mod send;
+mod state;
+mod threading;
+mod totp;
+mod util;
+mod webhooks;
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use serde_json::Value;
+use state::SharedState;
+
+use crate::send::deliver_scheduled;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "emailflare=info,tower_http=info".into()),
+        )
+        .init();
+
+    let cfg = config::Config::from_env()?;
+    tracing::info!(bind = %cfg.bind, driver = ?cfg.mail_driver, "starting emailflare-rs");
+
+    let pool = db::init(&cfg).await?;
+    let state: SharedState = std::sync::Arc::new(state::AppState::new(pool, cfg.clone()));
+
+    let scheduler_state = state.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            if let Err(err) = run_due_sends(&scheduler_state).await {
+                tracing::warn!(error = %err, "scheduled send tick failed");
+            }
+            if let Err(err) = run_due_sequence_steps(&scheduler_state).await {
+                tracing::warn!(error = %err, "sequence tick failed");
+            }
+        }
+    });
+
+    let app = routes::router(state);
+    let addr: SocketAddr = cfg.bind.parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(%addr, "listening");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("shutting down");
+}
+
+async fn run_due_sends(state: &SharedState) -> anyhow::Result<()> {
+    let due = sqlx::query_as::<_, (String,)>(
+        "SELECT id FROM scheduled_sends WHERE status = 'pending' AND send_at <= ? ORDER BY send_at ASC LIMIT 20",
+    )
+    .bind(crate::util::now_iso())
+    .fetch_all(&state.db)
+    .await?;
+
+    for (id,) in due {
+        if let Err(err) = deliver_scheduled(state, &id).await {
+            tracing::warn!(error = %err, id, "scheduled send failed");
+        }
+    }
+    Ok(())
+}
+
+async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
+    let enrollments = sqlx::query_as::<_, (String, String, String, String, String, i64)>(
+        "SELECT id, sequence_id, person_id, from_address, variables, current_step
+         FROM sequence_enrollments WHERE status = 'active' AND next_at IS NOT NULL AND next_at <= ?
+         ORDER BY next_at ASC LIMIT 20",
+    )
+    .bind(crate::util::now_iso())
+    .fetch_all(&state.db)
+    .await?;
+
+    for (enrollment_id, sequence_id, person_id, from_address, variables_json, current_step) in enrollments {
+        let steps: Vec<Value> = sqlx::query_scalar::<_, String>(
+            "SELECT steps FROM sequences WHERE id = ? LIMIT 1",
+        )
+        .bind(&sequence_id)
+        .fetch_optional(&state.db)
+        .await?
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+        if (current_step as usize) >= steps.len() {
+            sqlx::query("UPDATE sequence_enrollments SET status = 'completed' WHERE id = ?")
+                .bind(&enrollment_id)
+                .execute(&state.db)
+                .await?;
+            continue;
+        }
+
+        let step = &steps[current_step as usize];
+        let vars: serde_json::Map<String, Value> =
+            serde_json::from_str(&variables_json).unwrap_or_default();
+
+        let subject = step
+            .get("subject")
+            .and_then(Value::as_str)
+            .map(|s| crate::render::apply_variables(s, &vars))
+            .or_else(|| {
+                step.get("templateSlug").and_then(Value::as_str).map(|slug| {
+                    format!("Message from {}", slug)
+                })
+            })
+            .unwrap_or_else(|| "(no subject)".into());
+
+        let html = step
+            .get("html")
+            .and_then(Value::as_str)
+            .map(|h| crate::render::apply_variables(h, &vars));
+        let text = step
+            .get("text")
+            .and_then(Value::as_str)
+            .map(|t| crate::render::apply_variables(t, &vars));
+
+        let to = sqlx::query_scalar::<_, String>("SELECT email FROM people WHERE id = ? LIMIT 1")
+            .bind(&person_id)
+            .fetch_optional(&state.db)
+            .await?;
+
+        let delay_minutes = step
+            .get("delayMinutes")
+            .or_else(|| step.get("delay"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+
+        if let Some(to) = to {
+            let message = crate::mailer::OutboundMessage {
+                from_address: from_address.clone(),
+                from_name: None,
+                to,
+                subject: subject.clone(),
+                html,
+                text,
+                reply_to: None,
+                headers: Vec::new(),
+                attachments: Vec::new(),
+            };
+            match crate::mailer::deliver(state, &message).await {
+                Ok(delivery) => {
+                    sqlx::query(
+                        "INSERT INTO email_logs (id, to_address, from_address, subject, status, cf_message_id, domain_id, template_id, api_key_id, idempotency_key, error, is_test, sent_at) VALUES (?, ?, ?, ?, 'sent', ?, NULL, NULL, NULL, NULL, NULL, 0, ?)",
+                    )
+                    .bind(crate::util::new_id())
+                    .bind(&message.to)
+                    .bind(&from_address)
+                    .bind(&subject)
+                    .bind(&delivery.id)
+                    .bind(crate::util::now_iso())
+                    .execute(&state.db)
+                    .await?;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, enrollment = %enrollment_id, "sequence step failed");
+                }
+            }
+        }
+
+        let next_at = (chrono::Utc::now() + chrono::Duration::minutes(delay_minutes.max(0))).to_rfc3339();
+        let next_step = current_step + 1;
+        let status = if (next_step as usize) >= steps.len() { "completed" } else { "active" };
+        sqlx::query("UPDATE sequence_enrollments SET current_step = ?, next_at = ?, status = ? WHERE id = ?")
+            .bind(next_step)
+            .bind(&next_at)
+            .bind(status)
+            .bind(&enrollment_id)
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(())
+}

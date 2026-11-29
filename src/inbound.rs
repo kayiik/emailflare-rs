@@ -1,0 +1,323 @@
+use mail_parser::{Address, HeaderName, HeaderValue, Message, MessageParser, PartType};
+
+use crate::error::{AppError, AppResult};
+use crate::state::SharedState;
+use crate::threading::{
+    parse_thread_token, resolve_thread_id, strip_thread_token, thread_message_id, upsert_person,
+    LARGE_BODY_THRESHOLD,
+};
+use crate::util::{is_email, new_id, now_iso};
+
+pub struct InboundOutcome {
+    pub kind: &'static str,
+    pub email_id: Option<String>,
+    pub thread_id: Option<String>,
+}
+
+fn header_value_text(value: &HeaderValue) -> Option<String> {
+    match value {
+        HeaderValue::Text(text) => Some(text.to_string()),
+        HeaderValue::TextList(list) => list.first().map(|s| s.to_string()),
+        HeaderValue::Address(address) => address
+            .first()
+            .and_then(|a| a.address.as_ref())
+            .map(|s| s.to_string()),
+        _ => None,
+    }
+}
+
+fn header_text(message: &Message, name: &str) -> Option<String> {
+    message.header(name).and_then(header_value_text)
+}
+
+fn first_mailbox(address: Option<&Address>) -> Option<(Option<String>, Option<String>)> {
+    let mailbox = address?.first()?;
+    Some((
+        mailbox.name.as_ref().map(|s| s.to_string()),
+        mailbox.address.as_ref().map(|s| s.to_string()),
+    ))
+}
+
+fn looks_like_bounce(message: &Message, text: &str) -> bool {
+    let content_type = header_text(message, "content-type").unwrap_or_default().to_ascii_lowercase();
+    let subject = message.subject().unwrap_or_default().to_ascii_lowercase();
+    content_type.contains("multipart/report")
+        || subject.contains("delivery status notification")
+        || subject.contains("undelivered mail")
+        || subject.contains("mail delivery failed")
+        || subject.contains("returned mail")
+        || text.contains("delivery status notification")
+        || text.contains("reporting-mta")
+}
+
+fn looks_like_complaint(message: &Message, text: &str) -> bool {
+    let subject = message.subject().unwrap_or_default().to_ascii_lowercase();
+    let from = first_mailbox(message.from())
+        .and_then(|(_, email)| email)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    text.contains("this is a complaint")
+        || subject.contains("complaint")
+        || from.starts_with("complaint")
+        || from.starts_with("abuse")
+}
+
+/// Best-effort extraction of the original recipient from a bounce report.
+fn extract_recipient(text: &str) -> Option<String> {
+    for marker in ["original-recipient:", "final-recipient:", "to=<", "to: "] {
+        if let Some(pos) = text.to_ascii_lowercase().find(marker) {
+            let rest = &text[pos + marker.len()..];
+            let candidate: String = rest
+                .chars()
+                .skip_while(|c| c.is_whitespace() || *c == '<' || *c == '=' || *c == ':')
+                .take_while(|c| !c.is_whitespace() && *c != '>' && *c != ',' && *c != ';')
+                .collect();
+            if is_email(&candidate) {
+                return Some(candidate.to_ascii_lowercase());
+            }
+        }
+    }
+    text.split_whitespace().find(|token| is_email(token)).map(|t| t.to_ascii_lowercase())
+}
+
+fn classify_bounce(text: &str) -> (&'static str, &'static str) {
+    let lower = text.to_ascii_lowercase();
+    let permanent = lower.contains("5.1.1")
+        || lower.contains("status: 5")
+        || lower.contains("permanent")
+        || lower.contains("does not exist")
+        || lower.contains("user unknown");
+    if permanent {
+        ("hard_bounce", "hard")
+    } else {
+        ("soft_bounce", "soft")
+    }
+}
+
+/// Handle one raw RFC-822 message (the replacement for the Cloudflare Email
+/// Worker `email()` handler).
+pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOutcome> {
+    let message = MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| AppError::bad_request("could not parse message"))?;
+
+    let body_text = message.body_text(0).map(|b| b.to_string()).unwrap_or_default();
+    let combined = format!(
+        "{}\n{}",
+        message.subject().unwrap_or_default(),
+        body_text
+    );
+
+    if looks_like_complaint(&message, &combined) {
+        return handle_complaint(state, &combined).await;
+    }
+    if looks_like_bounce(&message, &combined) {
+        return handle_bounce(state, &combined).await;
+    }
+
+    let (from_name, from_email) = first_mailbox(message.from())
+        .map(|(n, e)| (n, e.unwrap_or_default()))
+        .unwrap_or((None, String::new()));
+    let (_, to_email) = first_mailbox(message.to())
+        .map(|(n, e)| (n, e.unwrap_or_default()))
+        .unwrap_or((None, String::new()));
+
+    if !is_email(&from_email) {
+        return Err(AppError::bad_request("message has no valid sender"));
+    }
+    let from_email = from_email.to_ascii_lowercase();
+    let to_email_raw = to_email.to_ascii_lowercase();
+
+    let thread_token = parse_thread_token(&to_email_raw);
+    let base_address = strip_thread_token(&to_email_raw);
+
+    let inbox_row = sqlx::query_as::<_, (String,)>( // (email,)
+        "SELECT email FROM inboxes WHERE email = ? LIMIT 1",
+    )
+    .bind(&base_address)
+    .fetch_optional(&state.db)
+    .await?;
+    let inbox_address = inbox_row.map(|r| r.0).unwrap_or(base_address);
+
+    let person_id = upsert_person(&state.db, &from_email, &inbox_address, from_name.as_deref()).await?;
+
+    let body_html = message.body_html(0).map(|b| b.to_string());
+    let text = if body_text.is_empty() { None } else { Some(body_text) };
+
+    let (body_r2_key, stored_html) = if let Some(html) = body_html {
+        if html.len() > LARGE_BODY_THRESHOLD {
+            let dir = format!("{}/emails", state.cfg.data_dir);
+            std::fs::create_dir_all(&dir)?;
+            let key = format!("emails/{}.html", new_id());
+            std::fs::write(format!("{}/{}", state.cfg.data_dir, key), html.as_bytes())?;
+            (Some(key), None)
+        } else {
+            (None, Some(html))
+        }
+    } else {
+        (None, None)
+    };
+
+    let token_parent = thread_token.as_deref().map(thread_message_id);
+    let in_reply_to = header_value_text(message.in_reply_to()).or_else(|| token_parent.clone());
+    let references = header_value_text(message.references()).or_else(|| token_parent.clone());
+
+    let thread_id = resolve_thread_id(
+        &state.db,
+        in_reply_to.as_deref(),
+        references.as_deref(),
+        message.subject(),
+        &person_id,
+        &inbox_address,
+    )
+    .await?;
+
+    let email_id = new_id();
+    let message_id = message.message_id().map(str::to_string);
+    let now = now_iso();
+
+    sqlx::query(
+        r#"INSERT INTO inbox_emails
+       (id, person_id, thread_id, inbox_address, subject, body_html, body_text, body_r2_key,
+        message_id, in_reply_to, "references", spf, dkim, dmarc, is_read, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+     ON CONFLICT (message_id) DO NOTHING"#,
+    )
+    .bind(&email_id)
+    .bind(&person_id)
+    .bind(&thread_id)
+    .bind(&inbox_address)
+    .bind(message.subject().unwrap_or("(no subject)"))
+    .bind(&stored_html)
+    .bind(&text)
+    .bind(&body_r2_key)
+    .bind(&message_id)
+    .bind(&in_reply_to)
+    .bind(&references)
+    .bind(header_text(&message, "authentication-results-spf"))
+    .bind(header_text(&message, "authentication-results-dkim"))
+    .bind(header_text(&message, "authentication-results-dmarc"))
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO thread_state (thread_id, is_starred, is_archived, updated_at) VALUES (?, 0, 0, ?)
+         ON CONFLICT(thread_id) DO NOTHING",
+    )
+    .bind(&thread_id)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+
+    sqlx::query("UPDATE thread_state SET is_archived = 0, updated_at = ? WHERE thread_id = ? AND is_archived = 1")
+        .bind(&now)
+        .bind(&thread_id)
+        .execute(&state.db)
+        .await?;
+
+    for part in message.attachments() {
+        let contents: Vec<u8> = match &part.body {
+            PartType::Binary(bytes) | PartType::InlineBinary(bytes) => bytes.to_vec(),
+            PartType::Text(text) | PartType::Html(text) => text.as_bytes().to_vec(),
+            _ => continue,
+        };
+
+        let mut filename = "attachment".to_string();
+        let mut content_type = "application/octet-stream".to_string();
+        for header in &part.headers {
+            if let HeaderValue::ContentType(ct) = &header.value {
+                if matches!(header.name, HeaderName::ContentType) {
+                    content_type = ct.c_type.to_string();
+                }
+                if let Some(attributes) = &ct.attributes {
+                    if let Some((_, value)) = attributes
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case("filename"))
+                    {
+                        filename = value.to_string();
+                    }
+                }
+            }
+        }
+
+        let dir = format!("{}/attachments/{}", state.cfg.data_dir, email_id);
+        std::fs::create_dir_all(&dir)?;
+        let key = format!("attachments/{}/{}_{}", email_id, new_id(), filename);
+        std::fs::write(format!("{}/{}", state.cfg.data_dir, key), &contents)?;
+
+        sqlx::query(
+            "INSERT INTO attachments (id, email_id, filename, content_type, r2_key, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(new_id())
+        .bind(&email_id)
+        .bind(&filename)
+        .bind(&content_type)
+        .bind(&key)
+        .bind(contents.len() as i64)
+        .bind(&now)
+        .execute(&state.db)
+        .await?;
+    }
+
+    let members = sqlx::query_as::<_, (String,)>(
+        "SELECT user_id FROM inbox_members WHERE inbox_id = (SELECT id FROM inboxes WHERE email = ? LIMIT 1)",
+    )
+    .bind(&inbox_address)
+    .fetch_all(&state.db)
+    .await?;
+    for (user_id,) in members {
+        state.notify(serde_json::json!({
+            "type": "new_email",
+            "userId": user_id,
+            "emailId": email_id,
+            "from": from_email,
+            "subject": message.subject().unwrap_or("(no subject)"),
+        }));
+    }
+
+    Ok(InboundOutcome {
+        kind: "received",
+        email_id: Some(email_id),
+        thread_id: Some(thread_id),
+    })
+}
+
+async fn handle_bounce(state: &SharedState, text: &str) -> AppResult<InboundOutcome> {
+    let Some(recipient) = extract_recipient(text) else {
+        tracing::warn!("bounce without recipient; ignoring");
+        return Ok(InboundOutcome { kind: "bounce_ignored", email_id: None, thread_id: None });
+    };
+    let (reason, _) = classify_bounce(text);
+    suppress(state, &recipient, reason, None).await?;
+    Ok(InboundOutcome { kind: "bounce", email_id: None, thread_id: None })
+}
+
+async fn handle_complaint(state: &SharedState, text: &str) -> AppResult<InboundOutcome> {
+    let Some(recipient) = extract_recipient(text) else {
+        return Ok(InboundOutcome { kind: "complaint_ignored", email_id: None, thread_id: None });
+    };
+    suppress(state, &recipient, "complaint", None).await?;
+    Ok(InboundOutcome { kind: "complaint", email_id: None, thread_id: None })
+}
+
+pub async fn suppress(
+    state: &SharedState,
+    email: &str,
+    reason: &str,
+    list_id: Option<&str>,
+) -> AppResult<()> {
+    let email = email.to_ascii_lowercase();
+    sqlx::query(
+        "INSERT INTO suppressions (id, email, reason, domain_id, email_log_id, list_id, created_at) VALUES (?, ?, ?, NULL, NULL, ?, ?)
+         ON CONFLICT(email, reason, IFNULL(list_id, '')) DO NOTHING",
+    )
+    .bind(new_id())
+    .bind(&email)
+    .bind(reason)
+    .bind(list_id)
+    .bind(now_iso())
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}

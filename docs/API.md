@@ -1,0 +1,569 @@
+# API reference
+
+Base URL: `http://127.0.0.1:8788` in this checkout (see `BIND` / `PUBLIC_URL`).
+
+## Conventions
+
+**Session auth** — the dashboard and `/api/*` management routes use an
+`ef_session` cookie (JWT HS256, 7-day expiry). Obtain it with `POST /api/setup`
+or `POST /api/auth/login`.
+
+**API-key auth** — `POST /v1/send` uses:
+
+```
+Authorization: Bearer eflive_…     # or eftest_…
+```
+
+Keys are shown once at creation. A `test` key never delivers mail; the rendered
+message is stored and appears under `/api/test-emails`.
+
+**Errors** — every failure is JSON:
+
+```json
+{ "error": "human readable message" }
+```
+
+Common statuses: `400` validation, `401` missing/invalid credentials,
+`403` insufficient permission or domain scope, `404` not found, `409`
+conflict, `429` rate limited, `500` internal, `502` delivery failed for every
+recipient.
+
+**Pagination** — list endpoints that paginate accept `page` (default `1`) and
+`limit` (default `50`, max `200`) and return:
+
+```json
+{ "data": [], "total": 0, "page": 1, "limit": 50, "pages": 0 }
+```
+
+**IDs** — opaque strings. Timestamps are ISO-8601 UTC strings. Several
+management responses mirror the SQLite columns (`snake_case`); newer endpoints
+use `camelCase` where noted.
+
+## Endpoint index
+
+| Method | Path | Auth |
+| --- | --- | --- |
+| GET | `/health` | public |
+| GET | `/api/setup/status` | public |
+| POST | `/api/setup` | public (first run only) |
+| POST | `/api/auth/login` | public |
+| POST | `/api/auth/logout` | session |
+| GET | `/api/auth/me` | session |
+| POST | `/api/auth/change-password` | session |
+| POST | `/api/auth/forgot-password` | public |
+| POST | `/api/auth/reset-password` | public |
+| GET | `/api/auth/totp/status` | session |
+| POST | `/api/auth/totp/setup` | session |
+| POST | `/api/auth/totp/enable` | session |
+| POST | `/api/auth/totp/disable` | session |
+| GET/POST | `/api/admin/invites` | admin |
+| GET/POST | `/api/invites/{token}` | public |
+| GET | `/api/admin/users` | admin |
+| PATCH/DELETE | `/api/admin/users/{id}` | admin |
+| GET/POST | `/api/domains` | admin |
+| GET | `/api/domains/catalog` | admin |
+| GET/DELETE | `/api/domains/{id}` | admin |
+| GET | `/api/domains/{id}/dns` | admin |
+| POST | `/api/domains/{id}/verify` | admin |
+| GET/POST | `/api/keys` | admin |
+| DELETE | `/api/keys/{id}` | admin |
+| POST | `/v1/send` | API key |
+| GET | `/api/logs`, `/api/logs/{id}` | api |
+| GET | `/api/stats` | api |
+| GET/POST | `/api/templates` | api |
+| GET | `/api/templates/themes` | api |
+| GET/PUT/DELETE | `/api/templates/{idOrSlug}` | api |
+| POST | `/api/templates/{idOrSlug}/preview` | api |
+| GET/POST | `/api/suppressions` | admin |
+| GET | `/api/suppressions/export.csv` | admin |
+| POST | `/api/suppressions/import` | admin |
+| DELETE | `/api/suppressions/{id}` | admin |
+| GET/POST | `/api/lists` | api |
+| DELETE | `/api/lists/{id}` | api |
+| GET/POST | `/api/inbox/inboxes` | admin |
+| PUT/DELETE | `/api/inbox/inboxes/{id}` | admin |
+| POST | `/api/inbox/inboxes/{id}/routing` | admin |
+| GET/POST | `/api/inbox/inboxes/{id}/members` | admin |
+| DELETE | `/api/inbox/inboxes/{id}/members/{userId}` | admin |
+| GET | `/api/inbox/threads` | inbox |
+| GET | `/api/inbox/threads/counts` | inbox |
+| GET | `/api/inbox/threads/{id}` | inbox |
+| POST | `/api/inbox/threads/{id}/mark-read` | inbox |
+| POST | `/api/inbox/threads/{id}/mark-unread` | inbox |
+| PATCH | `/api/inbox/threads/{id}/state` | inbox |
+| GET | `/api/inbox/people` | inbox |
+| GET | `/api/inbox/people/{id}` | inbox |
+| GET | `/api/inbox/people/{id}/thread` | inbox |
+| POST | `/api/inbox/people/{id}/mark-read` | inbox |
+| POST | `/api/inbox/compose` | inbox |
+| GET/POST | `/api/inbox/templates` | inbox |
+| PUT/DELETE | `/api/inbox/templates/{id}` | inbox |
+| GET/POST | `/api/inbox/sequences` | inbox |
+| PUT/DELETE | `/api/inbox/sequences/{id}` | inbox |
+| POST | `/api/inbox/sequences/{id}/enroll` | inbox |
+| DELETE | `/api/inbox/sequences/enrollments/{id}` | inbox |
+| GET/POST | `/api/webhooks` | admin |
+| DELETE | `/api/webhooks/{id}` | admin |
+| GET | `/api/audit` | admin |
+| GET | `/api/test-emails`, `/api/test-emails/{id}` | api |
+| DELETE | `/api/test-emails`, `/api/test-emails/{id}` | api |
+| POST | `/api/playground/send` | api |
+| GET | `/api/cloudflare/status` | admin |
+| GET/POST/DELETE | `/api/push/subscriptions` | session |
+| GET | `/api/notifications/ws` | session (WebSocket) |
+| POST | `/api/inbound` | public / `X-EmailFlare-Secret` |
+| GET/POST | `/v1/unsubscribe` | public |
+| GET | `/v1/t/o/{token}` | public |
+| GET | `/v1/t/c/{token}` | public |
+
+Permissions: `admin` users have every access type. `member` users carry an
+`access_types` list (`inbox`, `api`, `tester`). Admin-only routes reject members
+with `403`.
+
+## System
+
+### `GET /health`
+
+```json
+{ "ok": true, "service": "emailflare-rs" }
+```
+
+### `GET /api/setup/status`
+
+```json
+{ "initialized": false }
+```
+
+### `POST /api/setup`
+
+First run only; creates the admin and sets the session cookie. Returns `201`.
+
+```json
+{ "name": "Admin", "email": "admin@example.com", "password": "password123" }
+```
+
+`409 already_initialized` if a user already exists. Password minimum is 8
+characters.
+
+## Authentication
+
+### `POST /api/auth/login`
+
+```json
+{ "email": "admin@example.com", "password": "password123" }
+```
+
+Returns `{ "ok": true }` and sets `ef_session`. When TOTP is enabled, send the
+6-digit code (or a backup code) in the `X-EmailFlare-OTP` header; otherwise the
+response is `401 {"error":"totp_required"}`.
+
+Login attempts are limited per IP per minute (`429` beyond the limit).
+
+### `POST /api/auth/logout`
+
+Clears the cookie.
+
+### `GET /api/auth/me`
+
+```json
+{
+  "id": "…",
+  "name": "Admin",
+  "email": "admin@example.com",
+  "user_type": "admin",
+  "access_types": ["inbox", "api", "tester"]
+}
+```
+
+### `POST /api/auth/change-password`
+
+```json
+{ "currentPassword": "old", "newPassword": "new-password" }
+```
+
+### `POST /api/auth/forgot-password`
+
+```json
+{ "email": "admin@example.com" }
+```
+
+Always returns `200` to avoid account enumeration. With `MAIL_DRIVER=log` the
+reset link is written to the server log.
+
+### `POST /api/auth/reset-password`
+
+```json
+{ "token": "…", "password": "new-password" }
+```
+
+Tokens are single-use and expire after 15 minutes.
+
+### TOTP
+
+- `GET /api/auth/totp/status` → `{ "enabled": false }`
+- `POST /api/auth/totp/setup` → `{ "secret": "…", "otpauthUrl": "otpauth://…" }`
+- `POST /api/auth/totp/enable` `{ "code": "123456" }` → `{ "ok": true, "backupCodes": ["…"] }`
+- `POST /api/auth/totp/disable` `{ "code": "123456" }` → `{ "ok": true }`
+
+Backup codes are single-use and stored hashed.
+
+## Users and invites
+
+- `GET /api/admin/users` → array of `{ id, name, email, user_type, access_types, created_at }`
+- `PATCH /api/admin/users/{id}` accepts `{ "name", "userType", "accessTypes" }`
+- `DELETE /api/admin/users/{id}` removes the user (not yourself)
+
+- `POST /api/admin/invites` `{ "email", "userType": "member", "accessTypes": ["inbox"] }`
+  → `{ "token": "…", "inviteUrl": "…/invite?token=…", … }`
+- `GET /api/invites/{token}` → `{ email, user_type, access_types }`
+- `POST /api/invites/{token}` `{ "name": "…", "password": "…" }` → `201`,
+  creates the user and sets the session cookie. Used invites return `404`.
+
+## Domains
+
+- `POST /api/domains` `{ "name": "mail.example.com", "zoneName": "example.com" }`
+  → `201 { id, name, verified, dns_status, created_at }`
+- `GET /api/domains` → array of domain rows
+- `GET /api/domains/catalog` → array of domain names
+- `GET /api/domains/{id}`, `DELETE /api/domains/{id}`
+- `GET /api/domains/{id}/dns` → suggested SPF, DKIM, and DMARC records
+  (guidance; records are not provisioned automatically)
+- `POST /api/domains/{id}/verify` → `{ "verified": true }` or `400` when DNS is
+  not verifiable. With `AUTO_VERIFY_DOMAINS=1` domains verify immediately.
+
+## API keys
+
+- `POST /api/keys`
+
+```json
+{ "name": "Production", "type": "live", "scope": "global" }
+```
+
+`type` is `live` or `test`. `scope` is `global`, `domain`, or `multi`; for the
+latter two pass `domainIds` (array of domain ids). Response includes the raw
+`key` exactly once, plus the key row.
+
+- `GET /api/keys` → key metadata (prefix, scope, type, active, send_count, …)
+- `DELETE /api/keys/{id}` → revokes (sets inactive)
+
+## Sending
+
+### `POST /v1/send`
+
+Headers: `Authorization: Bearer <key>`, optional `Idempotency-Key: <value>`.
+
+```json
+{
+  "from": "hello@mail.example.com",
+  "fromName": "Example",
+  "to": "customer@example.com",
+  "replyTo": "support@mail.example.com",
+  "subject": "Welcome",
+  "html": "<p>Hello</p>",
+  "text": "Hello",
+  "templateSlug": "welcome",
+  "variables": { "name": "Casey", "actionUrl": "https://example.com" },
+  "listId": "…",
+  "track": true,
+  "sendAt": "2026-12-01T09:00:00Z"
+}
+```
+
+| Field | Notes |
+| --- | --- |
+| `from` | Must belong to a registered domain (or subdomain) |
+| `to` | String or array of strings; each recipient is sent separately |
+| `subject` | Required unless supplied by a template |
+| `html` / `text` | At least one is required unless a template is used |
+| `templateId` / `templateSlug` | Renders the template and applies `variables` |
+| `variables` | Values substituted into `{{name}}` placeholders |
+| `replyTo` | Optional Reply-To |
+| `track` | Inject open pixel and rewrite links for click tracking |
+| `listId` | Adds `List-Unsubscribe` headers with a signed token |
+| `listUnsubscribe` | Overrides the unsubscribe URL |
+| `listUnsubscribePost` | Adds `List-Unsubscribe-Post: List-Unsubscribe=One-Click` |
+| `sendAt` | RFC-3339; future sends are queued (returns `202`) |
+
+Success (`200`):
+
+```json
+{
+  "results": [
+    { "to": "customer@example.com", "cfId": "…" }
+  ]
+}
+```
+
+Scheduled (`202`):
+
+```json
+{ "scheduled": true, "id": "…", "sendAt": "…" }
+```
+
+Idempotent replay (`200`):
+
+```json
+{ "cached": true, "results": [ { "to": "…", "cfId": "…" } ] }
+```
+
+Per-recipient failures appear as `{ "to": "…", "error": "Suppressed: manual" }`.
+If every recipient fails, the HTTP status is `502`; partial success is `200`.
+
+Test keys do not deliver. Their rendered output is available from
+`GET /api/test-emails`.
+
+Rate limit: 100 requests per minute per API key (`429`).
+
+## Logs, stats, and the test mailbox
+
+`GET /api/logs` supports `page`, `limit`, `status`, `domainId`, `templateId`,
+`apiKeyId`, `isTest=1|0`, `from`, `to`, and `search`. Response is the standard
+paginated envelope; rows include `to_address`, `from_address`, `subject`,
+`status`, `cf_message_id`, `error`, `sent_at`, and body columns.
+
+`GET /api/logs/{id}` returns one row.
+
+`GET /api/stats?range=1d|7d|30d`:
+
+```json
+{
+  "range": "7d",
+  "totalDomains": 1, "verifiedDomains": 1,
+  "totalTemplates": 12, "totalKeys": 1,
+  "totalEmails": 42, "sentToday": 3, "failedToday": 0,
+  "cfDailyLimit": 1000,
+  "domainBreakdown": [ { "name": "mail.example.com", "verified": true, "sent": 42, "failed": 0 } ],
+  "daily": [ { "date": "2026-11-29", "sent": 3, "failed": 0 } ]
+}
+```
+
+`GET /api/test-emails` lists captured test sends; `GET /api/test-emails/{id}`
+includes `html_body`/`text_body`. `DELETE` removes one or all.
+
+## Templates
+
+- `GET /api/templates` → array (seeded system templates plus yours)
+- `GET /api/templates/themes` → available layout themes
+- `POST /api/templates`
+
+```json
+{
+  "name": "Welcome",
+  "slug": "welcome",
+  "subject": "Welcome {{name}}",
+  "htmlBody": "<p>Hi {{name}}</p>",
+  "textBody": "Hi {{name}}",
+  "domainId": null
+}
+```
+
+- `GET /api/templates/{idOrSlug}` → template with `variables: [{name, required}]`
+- `PUT /api/templates/{idOrSlug}` — same body as create (system templates are read-only)
+- `DELETE /api/templates/{idOrSlug}` — system templates are protected
+- `POST /api/templates/{idOrSlug}/preview` `{ "variables": { "name": "Casey" } }`
+  → rendered subject/html/text
+
+Slugs must be lowercase letters, digits, and dashes.
+
+System templates carry a `layout`; their HTML is generated by the built-in
+layout for that slug (the plain-HTML equivalent of upstream's React Email
+components). Custom templates have no layout and render `htmlBody` with the
+supplied variables.
+
+## Suppressions and lists
+
+- `GET /api/suppressions?search=&listId=` → paginated rows
+  (`email`, `reason`, `list_id`, `created_at`)
+- `POST /api/suppressions` `{ "email", "reason": "manual", "listId": null }`
+  → `201 { ok: true, email }`
+- `POST /api/suppressions/import` `{ "emails": ["a@…"], "reason": "manual" }`
+  → `{ "imported": 2 }`
+- `GET /api/suppressions/export.csv` → CSV download
+- `DELETE /api/suppressions/{id}`
+
+Suppression reasons include `manual`, `unsubscribed`, `hard_bounce`,
+`soft_bounce`, and `complaint`. Suppressed recipients are refused at send time.
+
+- `GET /api/lists` → array
+- `POST /api/lists` `{ "name", "slug", "description", "domainId" }` → `201 { id }`
+- `DELETE /api/lists/{id}` also removes suppressions scoped to that list
+
+## Inbox
+
+### Inboxes
+
+- `GET /api/inbox/inboxes` → array (`id`, `email`, `display_name`, `mode`,
+  `routing_configured`, `routing_error`, …)
+- `POST /api/inbox/inboxes` `{ "email", "displayName", "mode": "thread" }`
+  → `201`; duplicate email returns `409`
+- `PUT /api/inbox/inboxes/{id}` — same fields
+- `DELETE /api/inbox/inboxes/{id}`
+- `POST /api/inbox/inboxes/{id}/routing` → `{ configured, error }`; checks
+  whether Cloudflare credentials are present
+- `GET/POST /api/inbox/inboxes/{id}/members` with `{ "userId": "…" }`
+- `DELETE /api/inbox/inboxes/{id}/members/{userId}`
+
+### Threads
+
+`GET /api/inbox/threads` supports `view=inbox|unread|starred|archived`,
+`inbox=<address>`, `search=`, `page`, `limit`. Rows include `id`, `subject`,
+`counterparty_email`, `counterparty_name`, `inbox_address`, `latest_snippet`,
+`last_message_at`, `unread_count`, `total_count`, `is_starred`, `is_archived`.
+
+- `GET /api/inbox/threads/counts` → `{ unread, starred, perInbox: { address: n } }`
+- `GET /api/inbox/threads/{id}` → thread metadata plus `messages` (inbound and
+  outbound, ordered) and `attachments`
+- `POST /api/inbox/threads/{id}/mark-read`, `mark-unread`
+- `PATCH /api/inbox/threads/{id}/state` `{ "isStarred": true, "isArchived": false }`
+
+Members only see threads belonging to inboxes they are assigned to.
+
+### People
+
+- `GET /api/inbox/people?search=` → paginated
+  `{ id, email, name, inbox_address, created_at, email_count, last_email_at }`
+- `GET /api/inbox/people/{id}` → person plus `threads`
+- `GET /api/inbox/people/{id}/thread` → all inbound messages for the person
+- `POST /api/inbox/people/{id}/mark-read`
+
+### Compose
+
+`POST /api/inbox/compose`
+
+```json
+{
+  "from": "support@mail.example.com",
+  "to": "alice@example.com",
+  "subject": "Re: Question",
+  "text": "Our reply",
+  "html": "<p>Our reply</p>",
+  "inReplyTo": "<message-id@example.com>",
+  "references": "<message-id@example.com>",
+  "attachments": [ { "filename": "note.txt", "content": "<base64>", "type": "text/plain" } ]
+}
+```
+
+Returns `{ ok: true, threadId, messageId, id }`. The reply is stored in the
+thread and delivered through the configured mail driver.
+
+### Inbox templates
+
+- `GET /api/inbox/templates`
+- `POST /api/inbox/templates` `{ "slug", "subject", "bodyHtml", "bodyText" }`
+- `PUT/DELETE /api/inbox/templates/{id}`
+
+### Sequences
+
+- `GET /api/inbox/sequences`
+- `POST /api/inbox/sequences`
+
+```json
+{
+  "name": "Onboarding",
+  "steps": [
+    { "subject": "Welcome", "html": "<p>Hi</p>", "delayMinutes": 0 },
+    { "subject": "Day two", "templateSlug": "follow-up", "delayMinutes": 1440 }
+  ]
+}
+```
+
+Each step needs `subject` or `templateSlug`. The background scheduler (15 s
+tick) sends due steps and advances the enrollment.
+
+- `PUT/DELETE /api/inbox/sequences/{id}`
+- `POST /api/inbox/sequences/{id}/enroll` `{ "personId", "from", "variables" }`
+- `DELETE /api/inbox/sequences/enrollments/{enrollmentId}` cancels
+
+## Webhooks
+
+- `GET /api/webhooks`
+- `POST /api/webhooks` `{ "url": "https://…", "events": ["email.sent", "*"] }`
+  → `201` with a generated `secret`
+- `DELETE /api/webhooks/{id}`
+
+Delivery is fire-and-forget. Headers:
+
+```
+X-EmailFlare-Event: email.sent
+X-EmailFlare-Signature: sha256=<hex HMAC-SHA256 of the raw body>
+X-EmailFlare-Timestamp: 2026-11-29T12:00:00Z
+Content-Type: application/json
+```
+
+Body:
+
+```json
+{
+  "event": "email.sent",
+  "created_at": "…",
+  "data": { "to": "…", "subject": "…", "cfId": "…", "id": "…" }
+}
+```
+
+Verify by computing `HMAC-SHA256(secret, raw_body)` and comparing in constant
+time.
+
+## Audit, playground, push, status
+
+- `GET /api/audit?page=&limit=` → paginated audit entries (`action`, `target_type`, `target_id`, `created_at`, …)
+- `POST /api/playground/send` — same payload as `/v1/send`, admin session instead of an API key; response wraps the send result
+- `GET/POST/DELETE /api/push/subscriptions` — stores Web Push subscriptions
+  (`endpoint`, `p256dh`, `auth`); delivery is not implemented
+- `GET /api/cloudflare/status` → `{ configured, mailDriver, cfDailyLimit, … }`
+
+## WebSocket notifications
+
+`GET /api/notifications/ws` upgrades to a WebSocket using the session cookie.
+
+On connect:
+
+```json
+{ "type": "connected", "userId": "…" }
+```
+
+When mail arrives for an inbox the user is a member of:
+
+```json
+{
+  "type": "new_email",
+  "userId": "…",
+  "emailId": "…",
+  "from": "alice@example.com",
+  "subject": "Question"
+}
+```
+
+Events are addressed per user; a session only receives events whose `userId`
+matches its own.
+
+## Inbound and public receivers
+
+### `POST /api/inbound`
+
+Body: raw RFC-822 (`Content-Type: message/rfc822`). If `INBOUND_SECRET` is set,
+send `X-EmailFlare-Secret: <secret>`.
+
+The recipient address must match a configured inbox. The server threads the
+message by `Message-ID` / `In-Reply-To` / `References`, stores attachments under
+`DATA_DIR`, updates the person, and emits a WebSocket notification.
+
+```json
+{ "ok": true, "kind": "received", "emailId": "…", "threadId": "…" }
+```
+
+Bounce reports (`multipart/report`, DSN subjects) return `kind: "bounce"` and
+suppress the failed recipient. ARF complaints return `kind: "complaint"` and
+suppress the complainant. Unrecognised reports return `complaint_ignored`.
+
+### `GET|POST /v1/unsubscribe?token=…`
+
+Marks the address unsubscribed, records a suppression, and renders a small
+confirmation page (GET) or returns `{ ok: true }` (POST, for one-click).
+
+### `GET /v1/t/o/{token}`
+
+Records an open event and returns a 1×1 GIF.
+
+### `GET /v1/t/c/{token}?url=…`
+
+Records a click and `302` redirects to the original URL.

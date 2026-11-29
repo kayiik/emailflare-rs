@@ -1,0 +1,268 @@
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::http::header;
+use base64::Engine;
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use pbkdf2::pbkdf2_hmac;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use crate::error::{AppError, AppResult};
+use crate::models::SessionUser;
+use crate::state::{SharedState, AppState};
+
+const SESSION_COOKIE: &str = "ef_session";
+const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 7;
+const PBKDF2_ITERATIONS: u32 = 100_000;
+
+// ── Passwords (format compatible with upstream: $pbkdf2-sha256$v=1$salt$hash) ──
+
+fn b64(data: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+fn unb64(data: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD.decode(data).ok()
+}
+
+pub fn hash_password(password: &str) -> String {
+    let mut salt = [0u8; 16];
+    rand::Rng::fill(&mut rand::thread_rng(), &mut salt);
+    let mut out = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut out);
+    format!("$pbkdf2-sha256$v=1${}${}", b64(&salt), b64(&out))
+}
+
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    let parts: Vec<&str> = stored.split('$').collect();
+    if parts.len() != 5 || parts[1] != "pbkdf2-sha256" {
+        return false;
+    }
+    let (Some(salt), Some(expected)) = (unb64(parts[3]), unb64(parts[4])) else {
+        return false;
+    };
+    let mut actual = vec![0u8; expected.len().max(32)];
+    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut actual);
+    actual.truncate(expected.len());
+    actual == expected
+}
+
+// ── Session JWT ───────────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Claims {
+    sub: String,
+    iat: i64,
+    exp: i64,
+}
+
+pub fn sign_session(secret: &str, user_id: &str) -> AppResult<String> {
+    let now = chrono::Utc::now().timestamp();
+    let claims = Claims {
+        sub: user_id.to_string(),
+        iat: now,
+        exp: now + SESSION_TTL_SECS,
+    };
+    Ok(encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )?)
+}
+
+pub fn verify_session(secret: &str, token: &str) -> Option<String> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = true;
+    validation.leeway = 60;
+    decode::<Claims>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation)
+        .ok()
+        .map(|data| data.claims.sub)
+}
+
+fn cookie_value(headers: &header::HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    raw.split(';').find_map(|part| {
+        let mut kv = part.trim().splitn(2, '=');
+        match (kv.next(), kv.next()) {
+            (Some(k), Some(v)) if k == name => Some(v.to_string()),
+            _ => None,
+        }
+    })
+}
+
+pub fn session_cookie(secret: &str, user_id: &str, secure: bool) -> AppResult<String> {
+    let token = sign_session(secret, user_id)?;
+    Ok(format!(
+        "{}={}; HttpOnly; Path=/; SameSite=Lax; Max-Age={}{}",
+        SESSION_COOKIE,
+        token,
+        SESSION_TTL_SECS,
+        if secure { "; Secure" } else { "" }
+    ))
+}
+
+pub fn clear_session_cookie() -> String {
+    format!("{}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0", SESSION_COOKIE)
+}
+
+// ── Current user extractor ────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct CurrentUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub user_type: String,
+    pub access_types: Vec<String>,
+}
+
+impl CurrentUser {
+    pub fn is_admin(&self) -> bool {
+        self.user_type == "admin"
+    }
+
+    pub fn has_access(&self, kind: &str) -> bool {
+        self.is_admin() || self.access_types.iter().any(|a| a == kind)
+    }
+
+    pub fn require_admin(&self) -> AppResult<()> {
+        if self.is_admin() {
+            Ok(())
+        } else {
+            Err(AppError::forbidden("Admin access required"))
+        }
+    }
+
+    pub fn require_access(&self, kind: &str) -> AppResult<()> {
+        if self.has_access(kind) {
+            Ok(())
+        } else {
+            Err(AppError::forbidden(format!("'{}' access required", kind)))
+        }
+    }
+}
+
+impl FromRequestParts<SharedState> for CurrentUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self, Self::Rejection> {
+        let token = cookie_value(&parts.headers, SESSION_COOKIE)
+            .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
+        let user_id = verify_session(&state.cfg.session_secret, &token)
+            .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
+
+        let user = sqlx::query_as::<_, SessionUser>(
+            "SELECT id, name, email, user_type, access_types FROM users WHERE id = ? LIMIT 1",
+        )
+        .bind(&user_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
+
+        let access_types = if user.user_type == "admin" {
+            vec!["inbox".into(), "api".into(), "tester".into()]
+        } else {
+            crate::util::json_string_array(&user.access_types)
+        };
+
+        Ok(Self {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            user_type: user.user_type,
+            access_types,
+        })
+    }
+}
+
+// ── API key extractor ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct ApiKeyAuth {
+    pub key_id: String,
+    pub scope: String,
+    pub allowed_domain_ids: Vec<String>,
+    pub is_test: bool,
+}
+
+impl ApiKeyAuth {
+    pub fn authorize_domain(&self, domain_id: &str) -> bool {
+        self.scope == "global" || self.allowed_domain_ids.iter().any(|id| id == domain_id)
+    }
+}
+
+impl FromRequestParts<SharedState> for ApiKeyAuth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self, Self::Rejection> {
+        let header_value = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| AppError::unauthorized("Missing API key"))?;
+        let raw = header_value
+            .strip_prefix("Bearer ")
+            .ok_or_else(|| AppError::unauthorized("Missing API key"))?;
+
+        let key = sqlx::query_as::<_, crate::models::ApiKey>(
+            "SELECT * FROM api_keys WHERE key_hash = ? AND active = 1 LIMIT 1",
+        )
+        .bind(crate::util::sha256_hex(raw))
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::unauthorized("Invalid or revoked API key"))?;
+
+        let mut allowed_domain_ids = Vec::new();
+        if key.scope != "global" {
+            allowed_domain_ids = sqlx::query_scalar::<_, String>(
+                "SELECT domain_id FROM api_key_domains WHERE api_key_id = ?",
+            )
+            .bind(&key.id)
+            .fetch_all(&state.db)
+            .await?;
+        }
+
+        Ok(Self {
+            key_id: key.id,
+            scope: key.scope,
+            allowed_domain_ids,
+            is_test: key.key_type == "test",
+        })
+    }
+}
+
+// ── Login rate limiting ───────────────────────────────────────────────────────
+
+pub fn client_ip(headers: &header::HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_string())
+        .or_else(|| {
+            headers
+                .get("cf-connecting-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.to_string())
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+
+pub async fn login_rate_limited(state: &AppState, ip: &str) -> AppResult<bool> {
+    let window = chrono::Utc::now().format("%Y-%m-%dT%H:%M").to_string();
+    sqlx::query(
+        "INSERT INTO login_attempts (ip, window_start, count) VALUES (?, ?, 1)
+         ON CONFLICT(ip, window_start) DO UPDATE SET count = count + 1",
+    )
+    .bind(ip)
+    .bind(&window)
+    .execute(&state.db)
+    .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count FROM login_attempts WHERE ip = ? AND window_start = ?")
+            .bind(ip)
+            .bind(&window)
+            .fetch_one(&state.db)
+            .await?;
+    Ok(count <= 20)
+}

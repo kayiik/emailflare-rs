@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EmailFlare</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <section id="setup" class="screen hidden">
+    <form id="setup-form" class="card">
+      <h1>Welcome to EmailFlare</h1>
+      <p class="muted">Create the workspace administrator account.</p>
+      <label>Name<input name="name" required maxlength="100"></label>
+      <label>Email<input name="email" type="email" required></label>
+      <label>Password<input name="password" type="password" minlength="8" required></label>
+      <button class="primary">Create admin account</button>
+      <p id="setup-error" class="error"></p>
+    </form>
+  </section>
+
+  <section id="login" class="screen hidden">
+    <form id="login-form" class="card">
+      <h1>Sign in</h1>
+      <label>Email<input name="email" type="email" required></label>
+      <label>Password<input name="password" type="password" required></label>
+      <label>Authentication code <span class="muted">(if TOTP is enabled)</span>
+        <input name="otp" autocomplete="one-time-code" placeholder="123456">
+      </label>
+      <button class="primary">Sign in</button>
+      <p id="login-error" class="error"></p>
+      <p class="muted"><a href="#" id="forgot-link">Forgot password?</a></p>
+    </form>
+  </section>
+
+  <section id="forgot" class="screen hidden">
+    <form id="forgot-form" class="card">
+      <h1>Reset password</h1>
+      <p class="muted">We will email you a link to choose a new password.</p>
+      <label>Email<input name="email" type="email" required></label>
+      <button class="primary">Send reset link</button>
+      <p id="forgot-msg" class="muted"></p>
+      <p id="forgot-error" class="error"></p>
+      <p class="muted"><a href="#" id="forgot-back">Back to sign in</a></p>
+    </form>
+  </section>
+
+  <section id="reset" class="screen hidden">
+    <form id="reset-form" class="card">
+      <h1>Choose a new password</h1>
+      <label>New password<input name="password" type="password" minlength="8" required></label>
+      <label>Confirm password<input name="confirm" type="password" minlength="8" required></label>
+      <button class="primary">Update password</button>
+      <p id="reset-msg" class="muted"></p>
+      <p id="reset-error" class="error"></p>
+      <p class="muted"><a href="/">Back to sign in</a></p>
+    </form>
+  </section>
+
+  <section id="invite" class="screen hidden">
+    <form id="invite-form" class="card">
+      <h1>Join the workspace</h1>
+      <p class="muted" id="invite-email"></p>
+      <label>Name<input name="name" required maxlength="100"></label>
+      <label>Password<input name="password" type="password" minlength="8" required></label>
+      <button class="primary">Accept invite</button>
+      <p id="invite-error" class="error"></p>
+    </form>
+  </section>
+
+  <div id="app" class="hidden">
+    <aside class="sidebar">
+      <div class="brand">EmailFlare<span id="who" class="muted"></span></div>
+      <nav>
+        <span class="nav-label">Inbox</span>
+        <a href="#/inbox" data-nav="inbox">Inbox</a>
+        <a href="#/people" data-nav="people">People</a>
+        <span class="nav-label">Developer</span>
+        <a href="#/logs" data-nav="logs">Delivery logs</a>
+        <a href="#/suppressions" data-nav="suppressions">Suppressions</a>
+        <a href="#/stats" data-nav="stats">Overview</a>
+        <a href="#/domains" data-nav="domains">Domains</a>
+        <a href="#/keys" data-nav="keys">API keys</a>
+        <a href="#/templates" data-nav="templates">Templates</a>
+        <a href="#/lists" data-nav="lists">Lists</a>
+        <a href="#/playground" data-nav="playground">Playground</a>
+        <span class="nav-label">Workspace</span>
+        <a href="#/settings" data-nav="settings">Settings</a>
+        <a href="#/webhooks" data-nav="webhooks">Webhooks</a>
+        <a href="#/audit" data-nav="audit">Audit log</a>
+        <a href="#/users" data-nav="users">Users</a>
+      </nav>
+      <button id="logout" class="ghost">Sign out</button>
+    </aside>
+    <main id="view"></main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
