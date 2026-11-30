@@ -1,4 +1,4 @@
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -7,21 +7,25 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{
-    clear_session_cookie, client_ip, hash_password, login_rate_limited, session_cookie, verify_password,
-    CurrentUser,
+    clear_session_cookie, client_ip, hash_password_async, login_rate_limited, session_cookie,
+    verify_password_async, CurrentUser, DUMMY_PASSWORD_HASH,
 };
 use crate::error::{AppError, AppResult};
 use crate::state::SharedState;
 use crate::util::{is_email, new_id, now_iso, random_hex, sha256_hex};
 
 pub fn routes() -> Router<SharedState> {
-    Router::new().route("/status", get(status)).route("/", post(setup))
+    Router::new()
+        .route("/status", get(status))
+        .route("/readiness", get(readiness))
+        .route("/", post(setup))
 }
 
 pub fn auth_routes() -> Router<SharedState> {
     Router::new()
         .route("/login", post(login))
         .route("/logout", post(logout))
+        .route("/logout-all", post(logout_all))
         .route("/me", get(me))
         .route("/change-password", post(change_password))
         .route("/forgot-password", post(forgot_password))
@@ -32,7 +36,10 @@ pub fn auth_routes() -> Router<SharedState> {
         .route("/totp/disable", post(totp_disable))
 }
 
-async fn totp_status(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
+async fn totp_status(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Value>> {
     let enabled: i64 = sqlx::query_scalar("SELECT totp_enabled FROM users WHERE id = ? LIMIT 1")
         .bind(&user.id)
         .fetch_one(&state.db)
@@ -41,15 +48,28 @@ async fn totp_status(State(state): State<SharedState>, user: CurrentUser) -> App
 }
 
 async fn totp_setup(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    let enabled: i64 = sqlx::query_scalar("SELECT totp_enabled FROM users WHERE id = ? LIMIT 1")
+        .bind(&user.id)
+        .fetch_one(&state.db)
+        .await?;
+    if enabled == 1 {
+        return Err(AppError::bad_request(
+            "Two-factor authentication is already enabled; disable it first",
+        ));
+    }
+
     let secret = crate::totp::new_secret();
-    sqlx::query("UPDATE users SET totp_secret = ?, totp_enabled = 0 WHERE id = ?")
+    // Stored separately so an abandoned setup never overwrites a working secret.
+    sqlx::query("UPDATE users SET totp_pending_secret = ?, totp_enabled = 0 WHERE id = ?")
         .bind(&secret)
         .bind(&user.id)
         .execute(&state.db)
         .await?;
+    let uri = crate::totp::otpauth_url(&secret, &user.email, "EmailFlare");
     Ok(Json(json!({
         "secret": secret,
-        "otpauthUrl": crate::totp::otpauth_url(&secret, &user.email, "EmailFlare"),
+        "otpauthUrl": uri,
+        "uri": uri,
     })))
 }
 
@@ -63,10 +83,13 @@ async fn totp_enable(
     user: CurrentUser,
     Json(input): Json<TotpCodeInput>,
 ) -> AppResult<Json<Value>> {
-    let secret: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id = ? LIMIT 1")
-        .bind(&user.id)
-        .fetch_optional(&state.db)
-        .await?;
+    let secret: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(totp_pending_secret, totp_secret) FROM users WHERE id = ? LIMIT 1",
+    )
+    .bind(&user.id)
+    .fetch_optional(&state.db)
+    .await?
+    .flatten();
     let Some(secret) = secret else {
         return Err(AppError::bad_request("Call /api/auth/totp/setup first"));
     };
@@ -74,10 +97,13 @@ async fn totp_enable(
         return Err(AppError::bad_request("Invalid code"));
     }
 
-    sqlx::query("UPDATE users SET totp_enabled = 1 WHERE id = ?")
-        .bind(&user.id)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "UPDATE users SET totp_secret = ?, totp_pending_secret = NULL, totp_enabled = 1 WHERE id = ?",
+    )
+    .bind(&secret)
+    .bind(&user.id)
+    .execute(&state.db)
+    .await?;
     sqlx::query("DELETE FROM user_backup_codes WHERE user_id = ?")
         .bind(&user.id)
         .execute(&state.db)
@@ -96,7 +122,15 @@ async fn totp_enable(
         .await?;
     }
 
-    crate::audit::write_audit(&state, Some(&user.id), "user.totp_enable", Some("user"), Some(&user.id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "user.totp_enable",
+        Some("user"),
+        Some(&user.id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "ok": true, "backupCodes": codes })))
 }
 
@@ -105,26 +139,58 @@ async fn totp_disable(
     user: CurrentUser,
     Json(input): Json<TotpCodeInput>,
 ) -> AppResult<Json<Value>> {
-    let secret: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id = ? LIMIT 1")
-        .bind(&user.id)
-        .fetch_optional(&state.db)
-        .await?;
-    let verified = secret
+    let secret: Option<String> =
+        sqlx::query_scalar("SELECT totp_secret FROM users WHERE id = ? LIMIT 1")
+            .bind(&user.id)
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    let mut verified = secret
         .as_deref()
         .map(|s| crate::totp::verify(s, &input.code))
         .unwrap_or(false);
+
+    if !verified {
+        // A backup code is equally strong proof of possession.
+        let backup_hash = crate::totp::hash_backup_code(input.code.trim());
+        let unused = sqlx::query_as::<_, (String,)>(
+            "SELECT id FROM user_backup_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL LIMIT 1",
+        )
+        .bind(&user.id)
+        .bind(&backup_hash)
+        .fetch_optional(&state.db)
+        .await?;
+        if let Some((id,)) = unused {
+            sqlx::query("UPDATE user_backup_codes SET used_at = ? WHERE id = ?")
+                .bind(now_iso())
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+            verified = true;
+        }
+    }
     if !verified {
         return Err(AppError::bad_request("Invalid code"));
     }
-    sqlx::query("UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?")
-        .bind(&user.id)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending_secret = NULL WHERE id = ?",
+    )
+    .bind(&user.id)
+    .execute(&state.db)
+    .await?;
     sqlx::query("DELETE FROM user_backup_codes WHERE user_id = ?")
         .bind(&user.id)
         .execute(&state.db)
         .await?;
-    crate::audit::write_audit(&state, Some(&user.id), "user.totp_disable", Some("user"), Some(&user.id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "user.totp_disable",
+        Some("user"),
+        Some(&user.id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -132,7 +198,45 @@ async fn status(State(state): State<SharedState>) -> AppResult<Json<Value>> {
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
         .fetch_one(&state.db)
         .await?;
-    Ok(Json(json!({ "initialized": count > 0 })))
+    Ok(Json(json!({
+        "initialized": count > 0,
+        "requiresToken": state.cfg.setup_token.is_some(),
+    })))
+}
+
+/// What the admin still has to do before the instance can send mail.
+async fn readiness(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+
+    let domains: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains")
+        .fetch_one(&state.db)
+        .await?;
+    let ready: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM domains WHERE verified = 1 ORDER BY created_at ASC LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (active, message) = if state.cfg.cloudflare_ready() {
+        (true, "Cloudflare API token is configured.".to_string())
+    } else {
+        (
+            false,
+            "CF_API_TOKEN and CF_ACCOUNT_ID are not configured. Required scopes: Zone Read, DNS Write, Email Sending, Email Routing.".to_string(),
+        )
+    };
+
+    Ok(Json(json!({
+        "token": {
+            "active": active,
+            "message": message,
+            "accountName": Value::Null,
+            "accountId": state.cfg.cf_account_id,
+        },
+        "domains": domains,
+        "readyDomain": ready,
+        "adminEmail": user.email,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,14 +244,26 @@ struct SetupInput {
     name: String,
     email: String,
     password: String,
+    #[serde(rename = "setupToken", default)]
+    setup_token: Option<String>,
 }
 
-async fn setup(State(state): State<SharedState>, Json(input): Json<SetupInput>) -> AppResult<Response> {
+async fn setup(
+    State(state): State<SharedState>,
+    Json(input): Json<SetupInput>,
+) -> AppResult<Response> {
     let existing: Option<String> = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
         .fetch_optional(&state.db)
         .await?;
     if existing.is_some() {
         return Err(AppError::conflict("already_initialized"));
+    }
+
+    if let Some(expected) = &state.cfg.setup_token {
+        let supplied = input.setup_token.as_deref().unwrap_or("");
+        if supplied != expected {
+            return Err(AppError::forbidden("Invalid setup token"));
+        }
     }
 
     let email = input.email.trim().to_ascii_lowercase();
@@ -158,7 +274,9 @@ async fn setup(State(state): State<SharedState>, Json(input): Json<SetupInput>) 
         return Err(AppError::bad_request("email must be valid"));
     }
     if input.password.len() < 8 {
-        return Err(AppError::bad_request("password must be at least 8 characters"));
+        return Err(AppError::bad_request(
+            "password must be at least 8 characters",
+        ));
     }
 
     let id = new_id();
@@ -168,13 +286,13 @@ async fn setup(State(state): State<SharedState>, Json(input): Json<SetupInput>) 
     .bind(&id)
     .bind(input.name.trim())
     .bind(&email)
-    .bind(hash_password(&input.password))
+    .bind(hash_password_async(input.password.clone()).await?)
     .bind(r#"["inbox","api","tester"]"#)
     .bind(now_iso())
     .execute(&state.db)
     .await?;
 
-    let cookie = session_cookie(&state.cfg.session_secret, &id, false)?;
+    let cookie = session_cookie(&state.cfg.session_secret, &id, 0, false)?;
     Ok((
         StatusCode::CREATED,
         [(header::SET_COOKIE, cookie)],
@@ -192,9 +310,10 @@ struct LoginInput {
 async fn login(
     State(state): State<SharedState>,
     headers: header::HeaderMap,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     Json(input): Json<LoginInput>,
 ) -> AppResult<Response> {
-    let ip = client_ip(&headers);
+    let ip = client_ip(&headers, Some(peer), state.cfg.trust_proxy);
     if !login_rate_limited(&state, &ip).await? {
         return Err(AppError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -203,18 +322,21 @@ async fn login(
     }
 
     let email = input.email.trim().to_ascii_lowercase();
-    let user = sqlx::query_as::<_, crate::models::User>("SELECT * FROM users WHERE email = ? LIMIT 1")
-        .bind(&email)
-        .fetch_optional(&state.db)
-        .await?;
+    let user =
+        sqlx::query_as::<_, crate::models::User>("SELECT * FROM users WHERE email = ? LIMIT 1")
+            .bind(&email)
+            .fetch_optional(&state.db)
+            .await?;
 
     let Some(user) = user else {
-        // Constant-time-ish dummy verification to avoid user enumeration.
-        let _ = verify_password(&input.password, &hash_password("dummy-password"));
+        // Spend the same PBKDF2 work as a real account so timing does not reveal
+        // whether an address exists.
+        let _ =
+            verify_password_async(input.password.clone(), DUMMY_PASSWORD_HASH.to_string()).await?;
         return Err(AppError::unauthorized("Invalid email or password"));
     };
 
-    if !verify_password(&input.password, &user.password_hash) {
+    if !verify_password_async(input.password.clone(), user.password_hash.clone()).await? {
         return Err(AppError::unauthorized("Invalid email or password"));
     }
 
@@ -248,12 +370,13 @@ async fn login(
         }
     }
 
-    let cookie = session_cookie(&state.cfg.session_secret, &user.id, false)?;
-    Ok((
-        [(header::SET_COOKIE, cookie)],
-        Json(json!({ "ok": true })),
-    )
-        .into_response())
+    let cookie = session_cookie(
+        &state.cfg.session_secret,
+        &user.id,
+        user.token_version,
+        false,
+    )?;
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
 }
 
 async fn logout() -> Response {
@@ -264,6 +387,28 @@ async fn logout() -> Response {
         .into_response()
 }
 
+/// Invalidates every session ever issued for this account, including this one.
+async fn logout_all(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Response> {
+    sqlx::query("UPDATE users SET token_version = token_version + 1 WHERE id = ?")
+        .bind(&user.id)
+        .execute(&state.db)
+        .await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "user.logout_all",
+        Some("user"),
+        Some(&user.id),
+        None,
+    )
+    .await?;
+    Ok((
+        [(header::SET_COOKIE, clear_session_cookie())],
+        Json(json!({ "ok": true })),
+    )
+        .into_response())
+}
+
 async fn me(user: CurrentUser) -> AppResult<Json<Value>> {
     Ok(Json(json!({
         "id": user.id,
@@ -271,6 +416,7 @@ async fn me(user: CurrentUser) -> AppResult<Json<Value>> {
         "email": user.email,
         "user_type": user.user_type,
         "access_types": user.access_types,
+        "created_at": user.created_at,
     })))
 }
 
@@ -306,12 +452,12 @@ async fn change_password(
     let Some(stored) = stored else {
         return Err(AppError::not_found("User not found"));
     };
-    if !verify_password(&input.current_password, &stored) {
+    if !verify_password_async(input.current_password.clone(), stored.clone()).await? {
         return Err(AppError::bad_request("Current password does not match."));
     }
 
     sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
-        .bind(hash_password(&input.new_password))
+        .bind(hash_password_async(input.new_password.clone()).await?)
         .bind(&user.id)
         .execute(&state.db)
         .await?;
@@ -325,7 +471,9 @@ async fn change_password(
     )
     .await?;
 
-    Ok(Json(json!({ "ok": true, "message": "Password updated successfully." })))
+    Ok(Json(
+        json!({ "ok": true, "message": "Password updated successfully." }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -336,9 +484,10 @@ struct ForgotInput {
 async fn forgot_password(
     State(state): State<SharedState>,
     headers: header::HeaderMap,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     Json(input): Json<ForgotInput>,
 ) -> AppResult<Json<Value>> {
-    let ip = client_ip(&headers);
+    let ip = client_ip(&headers, Some(peer), state.cfg.trust_proxy);
     if !login_rate_limited(&state, &format!("reset:{}", ip)).await? {
         return Err(AppError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -368,10 +517,11 @@ async fn forgot_password(
         .await?;
 
         let link = format!("{}/reset-password?token={}", state.cfg.public_url, token);
-        let domain: Option<String> =
-            sqlx::query_scalar("SELECT name FROM domains WHERE verified = 1 ORDER BY created_at ASC LIMIT 1")
-                .fetch_optional(&state.db)
-                .await?;
+        let domain: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM domains WHERE verified = 1 ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(&state.db)
+        .await?;
 
         let delivered = if let Some(domain) = domain {
             let msg = crate::mailer::OutboundMessage {
@@ -417,10 +567,14 @@ async fn reset_password(
     Json(input): Json<ResetInput>,
 ) -> AppResult<Json<Value>> {
     if input.token.len() < 20 {
-        return Err(AppError::bad_request("This reset link is invalid or expired."));
+        return Err(AppError::bad_request(
+            "This reset link is invalid or expired.",
+        ));
     }
     if input.password.len() < 8 || input.password.len() > 200 {
-        return Err(AppError::bad_request("Password must be at least 8 characters"));
+        return Err(AppError::bad_request(
+            "Password must be at least 8 characters",
+        ));
     }
 
     let hash = sha256_hex(&input.token);
@@ -432,14 +586,18 @@ async fn reset_password(
     .await?;
 
     let Some((user_id, expires_at)) = row else {
-        return Err(AppError::bad_request("This reset link is invalid or expired."));
+        return Err(AppError::bad_request(
+            "This reset link is invalid or expired.",
+        ));
     };
     if expires_at < now_iso() {
-        return Err(AppError::bad_request("This reset link is invalid or expired."));
+        return Err(AppError::bad_request(
+            "This reset link is invalid or expired.",
+        ));
     }
 
     sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
-        .bind(hash_password(&input.password))
+        .bind(hash_password_async(input.password.clone()).await?)
         .bind(&user_id)
         .execute(&state.db)
         .await?;

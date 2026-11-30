@@ -60,7 +60,6 @@ fn hotp(secret: &str, counter: u64) -> Option<String> {
     Some(format!("{:06}", code % 1_000_000))
 }
 
-
 pub fn verify(secret: &str, code: &str) -> bool {
     let code = code.trim();
     if code.len() != 6 {

@@ -45,9 +45,11 @@ use `camelCase` where noted.
 | --- | --- | --- |
 | GET | `/health` | public |
 | GET | `/api/setup/status` | public |
+| GET | `/api/setup/readiness` | admin |
 | POST | `/api/setup` | public (first run only) |
 | POST | `/api/auth/login` | public |
 | POST | `/api/auth/logout` | session |
+| POST | `/api/auth/logout-all` | session |
 | GET | `/api/auth/me` | session |
 | POST | `/api/auth/change-password` | session |
 | POST | `/api/auth/forgot-password` | public |
@@ -58,13 +60,21 @@ use `camelCase` where noted.
 | POST | `/api/auth/totp/disable` | session |
 | GET/POST | `/api/admin/invites` | admin |
 | GET/POST | `/api/invites/{token}` | public |
+| POST | `/api/invites/{token}/accept` | public |
 | GET | `/api/admin/users` | admin |
 | PATCH/DELETE | `/api/admin/users/{id}` | admin |
+| PATCH | `/api/admin/users/{id}/permissions` | admin |
 | GET/POST | `/api/domains` | admin |
 | GET | `/api/domains/catalog` | admin |
+| GET | `/api/domains/health` | admin |
+| POST | `/api/domains/preview` | admin |
+| POST | `/api/domains/steps` | admin |
 | GET/DELETE | `/api/domains/{id}` | admin |
 | GET | `/api/domains/{id}/dns` | admin |
 | POST | `/api/domains/{id}/verify` | admin |
+| POST | `/api/domains/{id}/fix-records` | admin |
+| POST | `/api/domains/{id}/enable-receiving` | admin |
+| POST | `/api/domains/{id}/test-email` | admin |
 | GET/POST | `/api/keys` | admin |
 | DELETE | `/api/keys/{id}` | admin |
 | POST | `/v1/send` | API key |
@@ -88,10 +98,12 @@ use `camelCase` where noted.
 | GET | `/api/inbox/threads` | inbox |
 | GET | `/api/inbox/threads/counts` | inbox |
 | GET | `/api/inbox/threads/{id}` | inbox |
+| GET | `/api/inbox/attachments/{id}` | inbox |
 | POST | `/api/inbox/threads/{id}/mark-read` | inbox |
 | POST | `/api/inbox/threads/{id}/mark-unread` | inbox |
 | PATCH | `/api/inbox/threads/{id}/state` | inbox |
 | GET | `/api/inbox/people` | inbox |
+| POST | `/api/inbox/people/import` | inbox |
 | GET | `/api/inbox/people/{id}` | inbox |
 | GET | `/api/inbox/people/{id}/thread` | inbox |
 | POST | `/api/inbox/people/{id}/mark-read` | inbox |
@@ -143,7 +155,11 @@ First run only; creates the admin and sets the session cookie. Returns `201`.
 ```
 
 `409 already_initialized` if a user already exists. Password minimum is 8
-characters.
+characters. If `SETUP_TOKEN` is set, the body must also carry `setupToken`.
+
+`GET /api/setup/readiness` (admin) → `{ items: [{ id, ok, detail }], ready }`
+summarising what still needs configuring (session secret, Cloudflare token,
+sending domain, mail driver).
 
 ## Authentication
 
@@ -163,6 +179,11 @@ Login attempts are limited per IP per minute (`429` beyond the limit).
 
 Clears the cookie.
 
+### `POST /api/auth/logout-all`
+
+Bumps the user's `token_version`, invalidating every existing session
+(including the caller's) and clears the cookie.
+
 ### `GET /api/auth/me`
 
 ```json
@@ -171,7 +192,8 @@ Clears the cookie.
   "name": "Admin",
   "email": "admin@example.com",
   "user_type": "admin",
-  "access_types": ["inbox", "api", "tester"]
+  "access_types": ["inbox", "api", "tester"],
+  "created_at": "2026-01-01T00:00:00Z"
 }
 ```
 
@@ -211,25 +233,46 @@ Backup codes are single-use and stored hashed.
 
 - `GET /api/admin/users` → array of `{ id, name, email, user_type, access_types, created_at }`
 - `PATCH /api/admin/users/{id}` accepts `{ "name", "userType", "accessTypes" }`
+- `PATCH /api/admin/users/{id}/permissions` accepts `{ "accessTypes": ["inbox", "api"] }`
+  and updates only the permissions
 - `DELETE /api/admin/users/{id}` removes the user (not yourself)
 
 - `POST /api/admin/invites` `{ "email", "userType": "member", "accessTypes": ["inbox"] }`
   → `{ "token": "…", "inviteUrl": "…/invite?token=…", … }`
 - `GET /api/invites/{token}` → `{ email, user_type, access_types }`
-- `POST /api/invites/{token}` `{ "name": "…", "password": "…" }` → `201`,
-  creates the user and sets the session cookie. Used invites return `404`.
+- `POST /api/invites/{token}` or `/api/invites/{token}/accept`
+  `{ "name": "…", "password": "…" }` → `201`, creates the user and sets the
+  session cookie. Used invites return `404`.
 
 ## Domains
 
 - `POST /api/domains` `{ "name": "mail.example.com", "zoneName": "example.com" }`
   → `201 { id, name, verified, dns_status, created_at }`
 - `GET /api/domains` → array of domain rows
-- `GET /api/domains/catalog` → array of domain names
-- `GET /api/domains/{id}`, `DELETE /api/domains/{id}`
-- `GET /api/domains/{id}/dns` → suggested SPF, DKIM, and DMARC records
-  (guidance; records are not provisioned automatically)
-- `POST /api/domains/{id}/verify` → `{ "verified": true }` or `400` when DNS is
+- `GET /api/domains/catalog` → `{ zones, truncated, error }`. `zones` merges
+  the Cloudflare account's zones with locally registered domains
+  (`{ zoneName, registered, ... }`); `error` is set when Cloudflare is not
+  configured or the call fails, and `truncated` marks a capped zone list.
+- `GET /api/domains/{id}` → `{ domain, mailboxes, zoneSiblings, lastInboundAt }`
+- `GET /api/domains/{id}/dns` → `{ records, sendingEnabled }` where each record
+  is `{ type, name, content, priority?, status }` (`ok` or `missing`)
+- `GET /api/domains/health` → `DomainHealth[]`:
+  `{ id, sending, receiving, receivingTarget, mailboxes, checkedAt }`, with
+  `sending` and `receiving` in `ready | pending | off | unknown`
+- `POST /api/domains/preview` `{ name, zoneName? }` →
+  `{ ok, facts, plan }`; `plan` holds `items` (`id`, `action`
+  `add|keep|replace|skip|info`, `title`, `detail`), `warnings`,
+  `receivingDefault`, and `blocked` (a message when the domain already exists)
+- `POST /api/domains/steps` `{ name, zoneName?, step: "sending"|"dns"|"routing"|"save" }`
+  runs one stage of the guided enable flow → `{ step, ok, ... }`
+- `POST /api/domains/{id}/verify` → `{ verified: true }` or `400` when DNS is
   not verifiable. With `AUTO_VERIFY_DOMAINS=1` domains verify immediately.
+- `POST /api/domains/{id}/fix-records` adds missing SPF/DKIM/DMARC records
+- `POST /api/domains/{id}/enable-receiving` turns on Email Routing and the
+  catch-all rule for the domain
+- `POST /api/domains/{id}/test-email` `{ to? }` sends a probe through the domain
+- `DELETE /api/domains/{id}` → `{ ok, deleted, cleaned }`; `cleaned` lists the
+  Cloudflare-side pieces that were removed
 
 ## API keys
 
@@ -337,12 +380,15 @@ paginated envelope; rows include `to_address`, `from_address`, `subject`,
 }
 ```
 
-`GET /api/test-emails` lists captured test sends; `GET /api/test-emails/{id}`
-includes `html_body`/`text_body`. `DELETE` removes one or all.
+`GET /api/test-emails` lists captured test sends, paginated
+(`page`, `limit`, `search`) as `{ data, total, page, limit, pages }`;
+`GET /api/test-emails/{id}` includes `html_body`/`text_body`. `DELETE` removes
+one or all.
 
 ## Templates
 
-- `GET /api/templates` → array (seeded system templates plus yours)
+- `GET /api/templates` → array (seeded system templates plus yours); every row
+  includes `variables`, the `{{name}}` placeholders found in subject and body
 - `GET /api/templates/themes` → available layout themes
 - `POST /api/templates`
 
@@ -357,13 +403,15 @@ includes `html_body`/`text_body`. `DELETE` removes one or all.
 }
 ```
 
-- `GET /api/templates/{idOrSlug}` → template with `variables: [{name, required}]`
+- `GET /api/templates/{idOrSlug}` → template with `variables: string[]`
 - `PUT /api/templates/{idOrSlug}` — same body as create (system templates are read-only)
 - `DELETE /api/templates/{idOrSlug}` — system templates are protected
 - `POST /api/templates/{idOrSlug}/preview` `{ "variables": { "name": "Casey" } }`
   → rendered subject/html/text
 
-Slugs must be lowercase letters, digits, and dashes.
+Slugs are lowercase letters, digits, and dashes. Omit `slug` on create and one
+is derived from the name, made unique with a numeric suffix; updates keep the
+existing slug unless you send a new one.
 
 System templates carry a `layout`; their HTML is generated by the built-in
 layout for that slug (the plain-HTML equivalent of upstream's React Email
@@ -411,19 +459,28 @@ Suppression reasons include `manual`, `unsubscribed`, `hard_bounce`,
 `last_message_at`, `unread_count`, `total_count`, `is_starred`, `is_archived`.
 
 - `GET /api/inbox/threads/counts` → `{ unread, starred, perInbox: { address: n } }`
-- `GET /api/inbox/threads/{id}` → thread metadata plus `messages` (inbound and
-  outbound, ordered) and `attachments`
+- `GET /api/inbox/threads/{id}` →
+  `{ person, thread, messages, attachments, total, page, limit, pages }`.
+  `thread` and `messages` are the same ordered list (kept for the dashboard);
+  each message carries `attachments`, `body_r2_key`, and auth results
+  (`spf`, `dkim`, `dmarc`) when present.
+- `GET /api/inbox/attachments/{id}` streams the stored blob with
+  `Content-Disposition: attachment` and its original filename
 - `POST /api/inbox/threads/{id}/mark-read`, `mark-unread`
 - `PATCH /api/inbox/threads/{id}/state` `{ "isStarred": true, "isArchived": false }`
 
-Members only see threads belonging to inboxes they are assigned to.
+Members only see threads belonging to inboxes they are assigned to. Asking for
+another inbox returns an empty page rather than a `403`, so addresses cannot be
+probed.
 
 ### People
 
 - `GET /api/inbox/people?search=` → paginated
   `{ id, email, name, inbox_address, created_at, email_count, last_email_at }`
+- `POST /api/inbox/people/import` `{ "people": [{ "email", "name"? }] }` →
+  `{ imported, skipped }`
 - `GET /api/inbox/people/{id}` → person plus `threads`
-- `GET /api/inbox/people/{id}/thread` → all inbound messages for the person
+- `GET /api/inbox/people/{id}/thread` → the same envelope as a thread detail
 - `POST /api/inbox/people/{id}/mark-read`
 
 ### Compose

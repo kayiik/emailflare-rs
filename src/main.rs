@@ -57,9 +57,12 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 
@@ -94,15 +97,16 @@ async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
     .fetch_all(&state.db)
     .await?;
 
-    for (enrollment_id, sequence_id, person_id, from_address, variables_json, current_step) in enrollments {
-        let steps: Vec<Value> = sqlx::query_scalar::<_, String>(
-            "SELECT steps FROM sequences WHERE id = ? LIMIT 1",
-        )
-        .bind(&sequence_id)
-        .fetch_optional(&state.db)
-        .await?
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    for (enrollment_id, sequence_id, person_id, from_address, variables_json, current_step) in
+        enrollments
+    {
+        let steps: Vec<Value> =
+            sqlx::query_scalar::<_, String>("SELECT steps FROM sequences WHERE id = ? LIMIT 1")
+                .bind(&sequence_id)
+                .fetch_optional(&state.db)
+                .await?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
 
         if (current_step as usize) >= steps.len() {
             sqlx::query("UPDATE sequence_enrollments SET status = 'completed' WHERE id = ?")
@@ -116,21 +120,47 @@ async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
         let vars: serde_json::Map<String, Value> =
             serde_json::from_str(&variables_json).unwrap_or_default();
 
+        // A step may name a template instead of carrying its own body.
+        let mut template_subject: Option<String> = None;
+        let mut template_html: Option<String> = None;
+        if let Some(slug) = step.get("templateSlug").and_then(Value::as_str) {
+            let row = sqlx::query_as::<_, (String, String)>(
+                "SELECT subject, body_html FROM inbox_templates WHERE slug = ? LIMIT 1",
+            )
+            .bind(slug)
+            .fetch_optional(&state.db)
+            .await?;
+            let row = match row {
+                Some(row) => Some(row),
+                None => {
+                    sqlx::query_as::<_, (String, String)>(
+                        "SELECT subject, html_body FROM templates WHERE slug = ? LIMIT 1",
+                    )
+                    .bind(slug)
+                    .fetch_optional(&state.db)
+                    .await?
+                }
+            };
+            if let Some((subject, body)) = row {
+                template_subject = Some(subject);
+                template_html = Some(body);
+            }
+        }
+
         let subject = step
             .get("subject")
             .and_then(Value::as_str)
-            .map(|s| crate::render::apply_variables(s, &vars))
-            .or_else(|| {
-                step.get("templateSlug").and_then(Value::as_str).map(|slug| {
-                    format!("Message from {}", slug)
-                })
-            })
+            .map(|s| s.to_string())
+            .or(template_subject)
+            .map(|s| crate::render::apply_variables(&s, &vars))
             .unwrap_or_else(|| "(no subject)".into());
 
         let html = step
             .get("html")
             .and_then(Value::as_str)
-            .map(|h| crate::render::apply_variables(h, &vars));
+            .map(|h| h.to_string())
+            .or(template_html)
+            .map(|h| crate::render::apply_variables(&h, &vars));
         let text = step
             .get("text")
             .and_then(Value::as_str)
@@ -143,9 +173,14 @@ async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
 
         let delay_minutes = step
             .get("delayMinutes")
-            .or_else(|| step.get("delay"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                step.get("delayDays")
+                    .and_then(Value::as_f64)
+                    .map(|d| d * 1440.0)
+            })
+            .or_else(|| step.get("delay").and_then(Value::as_f64))
+            .unwrap_or(0.0) as i64;
 
         if let Some(to) = to {
             let message = crate::mailer::OutboundMessage {
@@ -179,9 +214,14 @@ async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
             }
         }
 
-        let next_at = (chrono::Utc::now() + chrono::Duration::minutes(delay_minutes.max(0))).to_rfc3339();
+        let next_at =
+            (chrono::Utc::now() + chrono::Duration::minutes(delay_minutes.max(0))).to_rfc3339();
         let next_step = current_step + 1;
-        let status = if (next_step as usize) >= steps.len() { "completed" } else { "active" };
+        let status = if (next_step as usize) >= steps.len() {
+            "completed"
+        } else {
+            "active"
+        };
         sqlx::query("UPDATE sequence_enrollments SET current_step = ?, next_at = ?, status = ? WHERE id = ?")
             .bind(next_step)
             .bind(&next_at)

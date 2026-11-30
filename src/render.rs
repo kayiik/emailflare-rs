@@ -26,7 +26,12 @@ pub fn render_layout(layout: &str, vars: &Map<String, Value>, app_name: &str) ->
     let preheader = vars
         .get("preheader")
         .and_then(Value::as_str)
-        .map(|s| format!("<div style=\"display:none;max-height:0;overflow:hidden\">{}</div>", html_escape(s)))
+        .map(|s| {
+            format!(
+                "<div style=\"display:none;max-height:0;overflow:hidden\">{}</div>",
+                html_escape(s)
+            )
+        })
         .unwrap_or_default();
 
     format!(
@@ -67,7 +72,7 @@ fn layout_body(layout: &str, vars: &Map<String, Value>) -> String {
         ),
         "otp" => format!(
             "<h1 style=\"margin:0 0 16px;font-size:22px\">Your verification code</h1><p style=\"font-size:30px;font-weight:700;letter-spacing:6px;margin:12px 0\">{}</p><p style=\"color:#6b7280;font-size:13px\">This code expires in 10 minutes.</p>",
-            html_escape(&code)
+            html_escape(code)
         ),
         "magic-link" | "password-reset" | "email-verify" => {
             let title = match layout {
@@ -95,31 +100,38 @@ fn layout_body(layout: &str, vars: &Map<String, Value>) -> String {
 }
 
 /// Rewrite outbound links through the click tracker and append an open pixel.
-pub fn instrument_tracking(html: &str, origin: &str, token: &str) -> String {
+/// Returns the rewritten HTML and the original URLs that were instrumented, so
+/// the caller can record which links it actually issued.
+pub fn instrument_tracking(html: &str, origin: &str, token: &str) -> (String, Vec<String>) {
     let mut out = html.to_string();
     let click_prefix = format!("{}/v1/t/c/{}?url=", origin, token);
     let mut search_from = 0;
+    let mut targets: Vec<String> = Vec::new();
     while let Some(pos) = out[search_from..].find("href=\"http") {
         let start = search_from + pos + "href=\"".len();
         search_from = start;
-        let url: String = out[start..]
-            .chars()
-            .take_while(|c| *c != '"')
-            .collect();
+        let url: String = out[start..].chars().take_while(|c| *c != '"').collect();
         if url.contains("/v1/t/c/") {
             continue;
         }
+        if !targets.iter().any(|t| t == &url) {
+            targets.push(url.clone());
+        }
         let encoded = percent_encode(&url);
-        out.replace_range(start..start + url.len(), &format!("{}{}", click_prefix, encoded));
+        out.replace_range(
+            start..start + url.len(),
+            &format!("{}{}", click_prefix, encoded),
+        );
     }
 
     let pixel = format!(
         "<img src=\"{}/v1/t/o/{}\" width=\"1\" height=\"1\" alt=\"\" style=\"display:block;border:0;outline:none;text-decoration:none\">",
         origin, token
     );
-    if out.contains("</body>") {
+    let out = if out.contains("</body>") {
         out.replace("</body>", &format!("{}{}", pixel, "</body>"))
     } else {
         format!("{}{}", out, pixel)
-    }
+    };
+    (out, targets)
 }

@@ -10,9 +10,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::auth::{hash_password, session_cookie, ApiKeyAuth, CurrentUser};
+use crate::auth::{hash_password_async, session_cookie, ApiKeyAuth, CurrentUser};
 use crate::error::{AppError, AppResult};
-use crate::models::{AuditEntry, EmailLog, Webhook};
+use crate::models::{EmailLog, Webhook};
 use crate::routes::paginate;
 use crate::send::execute_send;
 use crate::state::SharedState;
@@ -36,9 +36,13 @@ fn invite_routes() -> Router<SharedState> {
     Router::new()
         .route("/admin/invites", get(list_invites).post(create_invite))
         .route("/invites/{token}", get(invite_details).post(accept_invite))
+        .route("/invites/{token}/accept", post(accept_invite))
 }
 
-async fn list_invites(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
+async fn list_invites(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<Value>>> {
     user.require_admin()?;
     let rows = sqlx::query_as::<_, (String, String, String, String, i64, String)>(
         "SELECT id, email, user_type, access_types, used, expires_at FROM invites ORDER BY created_at DESC",
@@ -79,11 +83,11 @@ async fn create_invite(
     }
     let user_type = input.user_type.unwrap_or_else(|| "member".into());
     if user_type != "admin" && user_type != "member" {
-        return Err(AppError::bad_request("userType must be 'admin' or 'member'"));
+        return Err(AppError::bad_request(
+            "userType must be 'admin' or 'member'",
+        ));
     }
-    let access_types = input
-        .access_types
-        .unwrap_or_else(|| vec!["inbox".into()]);
+    let access_types = input.access_types.unwrap_or_else(|| vec!["inbox".into()]);
 
     let token = crate::util::random_hex(24);
     let id = new_id();
@@ -102,11 +106,22 @@ async fn create_invite(
     .execute(&state.db)
     .await?;
 
-    crate::audit::write_audit(&state, Some(&user.id), "invite.create", Some("invite"), Some(&id), Some(&email)).await?;
-    Ok((StatusCode::CREATED, Json(json!({
-        "id": id, "token": token, "email": email, "expires_at": expires,
-        "acceptUrl": format!("{}/invite?token={}", state.cfg.public_url, token),
-    }))))
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "invite.create",
+        Some("invite"),
+        Some(&id),
+        Some(&email),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id, "token": token, "email": email, "expires_at": expires,
+            "acceptUrl": format!("{}/invite?token={}", state.cfg.public_url, token),
+        })),
+    ))
 }
 
 async fn invite_details(
@@ -150,7 +165,9 @@ async fn accept_invite(
         return Err(AppError::not_found("Invite not found or expired"));
     }
     if input.name.trim().is_empty() || input.password.len() < 8 {
-        return Err(AppError::bad_request("name is required and password must be 8+ characters"));
+        return Err(AppError::bad_request(
+            "name is required and password must be 8+ characters",
+        ));
     }
 
     let id = new_id();
@@ -160,23 +177,33 @@ async fn accept_invite(
     .bind(&id)
     .bind(input.name.trim())
     .bind(&row.0)
-    .bind(hash_password(&input.password))
+    .bind(hash_password_async(input.password.clone()).await?)
     .bind(&row.1)
     .bind(&row.2)
     .bind(now_iso())
     .execute(&state.db)
     .await;
     if inserted.is_err() {
-        return Err(AppError::conflict("An account with that email already exists"));
+        return Err(AppError::conflict(
+            "An account with that email already exists",
+        ));
     }
 
     sqlx::query("UPDATE invites SET used = 1 WHERE token_hash = ?")
         .bind(crate::util::sha256_hex(&token))
         .execute(&state.db)
         .await?;
-    crate::audit::write_audit(&state, Some(&id), "invite.accept", Some("invite"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&id),
+        "invite.accept",
+        Some("invite"),
+        Some(&id),
+        None,
+    )
+    .await?;
 
-    let cookie = session_cookie(&state.cfg.session_secret, &id, false)?;
+    let cookie = session_cookie(&state.cfg.session_secret, &id, 0, false)?;
     Ok((
         StatusCode::CREATED,
         [(header::SET_COOKIE, cookie)],
@@ -194,7 +221,10 @@ fn push_routes() -> Router<SharedState> {
     )
 }
 
-async fn list_push(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
+async fn list_push(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<Value>>> {
     let rows = sqlx::query_as::<_, (String, String, String)>(
         "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?",
     )
@@ -258,10 +288,98 @@ async fn delete_push(
 fn admin_routes() -> Router<SharedState> {
     Router::new()
         .route("/admin/users", get(list_users))
-        .route("/admin/users/{id}", axum::routing::patch(update_user).delete(delete_user))
+        .route(
+            "/admin/users/{id}",
+            axum::routing::patch(update_user).delete(delete_user),
+        )
+        .route(
+            "/admin/users/{id}/permissions",
+            axum::routing::patch(update_permissions),
+        )
 }
 
-async fn list_users(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
+#[derive(Debug, Deserialize)]
+struct PermissionsInput {
+    #[serde(rename = "userType", default)]
+    user_type: Option<String>,
+    #[serde(rename = "accessTypes", default)]
+    access_types: Option<Vec<String>>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// The dashboard's permissions dialog only sends access types (and sometimes a
+/// role), so it gets its own endpoint rather than reusing the full user patch.
+async fn update_permissions(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<PermissionsInput>,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = ? LIMIT 1")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::not_found("User not found"));
+    }
+
+    if let Some(name) = input.name {
+        sqlx::query("UPDATE users SET name = ? WHERE id = ?")
+            .bind(name)
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(user_type) = input.user_type {
+        if user_type != "admin" && user_type != "member" {
+            return Err(AppError::bad_request(
+                "userType must be 'admin' or 'member'",
+            ));
+        }
+        if id == user.id && user_type == "member" {
+            return Err(AppError::bad_request(
+                "You cannot demote your own admin account",
+            ));
+        }
+        sqlx::query("UPDATE users SET user_type = ? WHERE id = ?")
+            .bind(&user_type)
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(access_types) = input.access_types {
+        let allowed = ["inbox", "api", "tester"];
+        if let Some(bad) = access_types.iter().find(|a| !allowed.contains(&a.as_str())) {
+            return Err(AppError::bad_request(format!(
+                "Unknown access type: {}",
+                bad
+            )));
+        }
+        sqlx::query("UPDATE users SET access_types = ? WHERE id = ?")
+            .bind(serde_json::to_string(&access_types)?)
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "user.permissions",
+        Some("user"),
+        Some(&id),
+        None,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_users(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<Value>>> {
     user.require_admin()?;
     let rows = sqlx::query_as::<_, (String, String, String, String, String, String)>(
         "SELECT id, name, email, user_type, access_types, created_at FROM users ORDER BY created_at ASC",
@@ -307,7 +425,11 @@ async fn update_user(
 
     let user_type = match input.user_type {
         Some(t) if t == "admin" || t == "member" => Some(t),
-        Some(_) => return Err(AppError::bad_request("userType must be 'admin' or 'member'")),
+        Some(_) => {
+            return Err(AppError::bad_request(
+                "userType must be 'admin' or 'member'",
+            ))
+        }
         None => None,
     };
     let access_types = match input.access_types {
@@ -316,7 +438,9 @@ async fn update_user(
     };
 
     if id == user.id && user_type.as_deref() == Some("member") {
-        return Err(AppError::bad_request("You cannot demote your own admin account"));
+        return Err(AppError::bad_request(
+            "You cannot demote your own admin account",
+        ));
     }
 
     if let Some(name) = input.name {
@@ -339,7 +463,15 @@ async fn update_user(
         .execute(&state.db)
         .await?;
 
-    crate::audit::write_audit(&state, Some(&user.id), "user.update", Some("user"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "user.update",
+        Some("user"),
+        Some(&id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -359,7 +491,15 @@ async fn delete_user(
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("User not found"));
     }
-    crate::audit::write_audit(&state, Some(&user.id), "user.delete", Some("user"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "user.delete",
+        Some("user"),
+        Some(&id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -372,8 +512,10 @@ async fn list_audit(
 ) -> AppResult<Json<Value>> {
     user.require_admin()?;
     let (page, limit, offset) = paginate(&params);
-    let rows = sqlx::query_as::<_, AuditEntry>(
-        "SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ? OFFSET ?",
+    let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>, String)>(
+        "SELECT a.id, a.actor_id, u.email AS actor_email, a.action, a.target_type, a.target_id, a.detail, a.created_at
+         FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+         ORDER BY a.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(limit)
     .bind(offset)
@@ -382,8 +524,25 @@ async fn list_audit(
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log")
         .fetch_one(&state.db)
         .await?;
+    let data: Vec<Value> = rows
+        .into_iter()
+        .map(
+            |(id, actor_id, actor_email, action, target_type, target_id, detail, created_at)| {
+                json!({
+                    "id": id,
+                    "actor_id": actor_id,
+                    "actor_email": actor_email,
+                    "action": action,
+                    "target_type": target_type,
+                    "target_id": target_id,
+                    "detail": detail,
+                    "created_at": created_at,
+                })
+            },
+        )
+        .collect();
     Ok(Json(json!({
-        "data": rows, "total": total, "page": page, "limit": limit,
+        "data": data, "total": total, "page": page, "limit": limit,
         "pages": (total + limit - 1) / limit,
     })))
 }
@@ -397,7 +556,10 @@ fn webhook_routes() -> Router<SharedState> {
         .route("/audit", get(list_audit))
 }
 
-async fn list_webhooks(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
+async fn list_webhooks(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<Value>>> {
     user.require_admin()?;
     let rows = sqlx::query_as::<_, Webhook>("SELECT * FROM webhooks ORDER BY created_at DESC")
         .fetch_all(&state.db)
@@ -445,8 +607,19 @@ async fn create_webhook(
     .bind(now_iso())
     .execute(&state.db)
     .await?;
-    crate::audit::write_audit(&state, Some(&user.id), "webhook.create", Some("webhook"), Some(&id), Some(&input.url)).await?;
-    Ok((StatusCode::CREATED, Json(json!({ "id": id, "secret": secret }))))
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "webhook.create",
+        Some("webhook"),
+        Some(&id),
+        Some(&input.url),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "secret": secret })),
+    ))
 }
 
 async fn delete_webhook(
@@ -459,7 +632,15 @@ async fn delete_webhook(
         .bind(&id)
         .execute(&state.db)
         .await?;
-    crate::audit::write_audit(&state, Some(&user.id), "webhook.delete", Some("webhook"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "webhook.delete",
+        Some("webhook"),
+        Some(&id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -467,19 +648,62 @@ async fn delete_webhook(
 
 fn test_email_routes() -> Router<SharedState> {
     Router::new()
-        .route("/test-emails", get(list_test_emails).delete(clear_test_emails))
-        .route("/test-emails/{id}", get(test_email_detail).delete(delete_test_email))
+        .route(
+            "/test-emails",
+            get(list_test_emails).delete(clear_test_emails),
+        )
+        .route(
+            "/test-emails/{id}",
+            get(test_email_detail).delete(delete_test_email),
+        )
 }
 
-async fn list_test_emails(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<EmailLog>>> {
+async fn list_test_emails(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Query(params): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
     user.require_access("tester")?;
-    Ok(Json(
-        sqlx::query_as::<_, EmailLog>(
-            "SELECT * FROM email_logs WHERE is_test = 1 ORDER BY sent_at DESC LIMIT 200",
-        )
-        .fetch_all(&state.db)
-        .await?,
-    ))
+    let (page, limit, offset) = paginate(&params);
+
+    let mut conditions: Vec<String> = vec!["is_test = 1".to_string()];
+    let mut values: Vec<String> = Vec::new();
+    if let Some(search) = params
+        .get("search")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        conditions.push("(to_address LIKE ? OR subject LIKE ?)".to_string());
+        let like = format!("%{}%", search);
+        values.push(like.clone());
+        values.push(like);
+    }
+    let where_clause = conditions.join(" AND ");
+
+    let sql = format!(
+        "SELECT * FROM email_logs WHERE {} ORDER BY sent_at DESC LIMIT ? OFFSET ?",
+        where_clause
+    );
+    let mut query = sqlx::query_as::<_, EmailLog>(&sql);
+    for value in &values {
+        query = query.bind(value);
+    }
+    let rows = query.bind(limit).bind(offset).fetch_all(&state.db).await?;
+
+    let count_sql = format!("SELECT COUNT(*) FROM email_logs WHERE {}", where_clause);
+    let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
+    for value in &values {
+        count_query = count_query.bind(value);
+    }
+    let total = count_query.fetch_one(&state.db).await?;
+
+    Ok(Json(json!({
+        "data": rows,
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "pages": (total + limit - 1) / limit,
+    })))
 }
 
 async fn test_email_detail(
@@ -489,11 +713,13 @@ async fn test_email_detail(
 ) -> AppResult<Json<EmailLog>> {
     user.require_access("tester")?;
     Ok(Json(
-        sqlx::query_as::<_, EmailLog>("SELECT * FROM email_logs WHERE id = ? AND is_test = 1 LIMIT 1")
-            .bind(&id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| AppError::not_found("Test email not found"))?,
+        sqlx::query_as::<_, EmailLog>(
+            "SELECT * FROM email_logs WHERE id = ? AND is_test = 1 LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::not_found("Test email not found"))?,
     ))
 }
 
@@ -510,7 +736,10 @@ async fn delete_test_email(
     Ok(Json(json!({ "deleted": true })))
 }
 
-async fn clear_test_emails(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
+async fn clear_test_emails(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Value>> {
     user.require_access("tester")?;
     sqlx::query("DELETE FROM email_logs WHERE is_test = 1")
         .execute(&state.db)
@@ -549,7 +778,8 @@ async fn playground_send(
         key_id: "playground".into(),
         scope: "global".into(),
         allowed_domain_ids: Vec::new(),
-        is_test: false,
+        // Playground sends land in the test mailbox, not in real send stats.
+        is_test: true,
     };
     let body = crate::send::SendInput {
         from: input.from,
@@ -575,7 +805,10 @@ async fn playground_send(
 
 // ── Cloudflare status ────────────────────────────────────────────────────────
 
-async fn cloudflare_status(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
+async fn cloudflare_status(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Value>> {
     user.require_access("api")?;
     Ok(Json(json!({
         "configured": state.cfg.cloudflare_ready(),
@@ -611,13 +844,13 @@ async fn forward_notifications(socket: WebSocket, state: SharedState, user_id: S
     let mut receiver = state.notify.subscribe();
     let (mut sink, mut stream) = socket.split();
 
-    tokio::spawn(async move {
-        while let Some(Ok(_)) = stream.next().await {}
-    });
+    tokio::spawn(async move { while let Some(Ok(_)) = stream.next().await {} });
 
     let _ = sink
         .send(Message::Text(
-            json!({ "type": "connected", "userId": user_id }).to_string().into(),
+            json!({ "type": "connected", "userId": user_id })
+                .to_string()
+                .into(),
         ))
         .await;
 
@@ -647,4 +880,3 @@ async fn forward_notifications(socket: WebSocket, state: SharedState, user_id: S
         }
     }
 }
-

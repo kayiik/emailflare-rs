@@ -35,6 +35,7 @@ pub struct ApiKey {
     pub id: String,
     pub name: String,
     #[serde(skip)]
+    #[allow(dead_code)]
     pub key_hash: String,
     pub key_prefix: String,
     pub scope: String,
@@ -97,7 +98,12 @@ pub struct User {
     pub access_types: String,
     #[serde(skip)]
     pub totp_secret: Option<String>,
+    #[serde(skip)]
+    #[allow(dead_code)]
+    pub totp_pending_secret: Option<String>,
     pub totp_enabled: i64,
+    #[serde(default)]
+    pub token_version: i64,
     pub created_at: String,
 }
 
@@ -108,6 +114,8 @@ pub struct SessionUser {
     pub email: String,
     pub user_type: String,
     pub access_types: String,
+    pub token_version: i64,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -178,7 +186,6 @@ pub struct Sequence {
     pub updated_at: String,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Webhook {
     pub id: String,
@@ -190,6 +197,7 @@ pub struct Webhook {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[allow(dead_code)]
 pub struct AuditEntry {
     pub id: String,
     pub actor_id: Option<String>,
@@ -199,4 +207,3 @@ pub struct AuditEntry {
     pub detail: Option<String>,
     pub created_at: String,
 }
-

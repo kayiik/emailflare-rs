@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" suppressHydrationWarning>
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<title>EmailFlare</title>
+		<script>
+			// Apply the stored/system theme before first paint to avoid a flash.
+			(function () {
+				try {
+					var stored = localStorage.getItem("theme");
+					var dark =
+						stored === "dark" ||
+						((!stored || stored === "system") &&
+							window.matchMedia("(prefers-color-scheme: dark)").matches);
+					if (dark) document.documentElement.classList.add("dark");
+				} catch (e) {}
+			})();
+		</script>
+	</head>
+	<body>
+		<div id="root"></div>
+		<script type="module" src="/src/main.tsx"></script>
+	</body>
+</html>

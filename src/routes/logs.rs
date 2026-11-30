@@ -12,7 +12,9 @@ use crate::routes::paginate;
 use crate::state::SharedState;
 
 pub fn routes() -> Router<SharedState> {
-    Router::new().route("/", get(list)).route("/{id}", get(detail))
+    Router::new()
+        .route("/", get(list))
+        .route("/{id}", get(detail))
 }
 
 const LOG_COLUMNS: &str = "id, to_address, from_address, subject, status, cf_message_id, domain_id, template_id, api_key_id, idempotency_key, error, is_test, bounced_at, html_body, text_body, sent_at";
@@ -74,11 +76,7 @@ async fn list(
     for value in &values {
         query = query.bind(value);
     }
-    let data = query
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await?;
+    let data = query.bind(limit).bind(offset).fetch_all(&state.db).await?;
 
     let count_sql = format!("SELECT COUNT(*) FROM email_logs {}", where_clause);
     let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
@@ -102,10 +100,13 @@ async fn detail(
     Path(id): Path<String>,
 ) -> AppResult<Json<EmailLog>> {
     user.require_access("api")?;
-    let row = sqlx::query_as::<_, EmailLog>(&format!("SELECT {} FROM email_logs WHERE id = ? LIMIT 1", LOG_COLUMNS))
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::not_found("Log not found"))?;
+    let row = sqlx::query_as::<_, EmailLog>(&format!(
+        "SELECT {} FROM email_logs WHERE id = ? LIMIT 1",
+        LOG_COLUMNS
+    ))
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::not_found("Log not found"))?;
     Ok(Json(row))
 }

@@ -4,15 +4,29 @@ A from-scratch Rust implementation of [EmailFlare](https://github.com/0xdps/emai
 the transactional sending API **and** the shared team inbox, in one binary.
 
 - **axum** HTTP server, **SQLite** storage (via sqlx), **tokio** runtime
-- No Node.js, no pnpm, no Cloudflare account required to run locally
+- No Node.js at runtime — the React dashboard is built once and embedded in the binary
 - Same database schema and the same REST contract as the upstream TypeScript app
 - Single static binary, single process, single file database
-- Minimal built-in dashboard (vanilla HTML/JS, no build step) at `/`
+- The upstream React dashboard (Vite build) served from `/` by the Rust process
 
 ```bash
 cargo run
 # → http://127.0.0.1:8788
 ```
+
+### Building the dashboard
+
+The dashboard lives in `ui/` (the upstream React app). `cargo build` embeds
+whatever is in `ui/dist`, so build it first:
+
+```bash
+cd ui && npm ci && npm run build && cd ..
+cargo build --release
+cargo install --path .        # → ~/.cargo/bin/emailflare
+```
+
+A fresh checkout without `ui/dist` still compiles and serves the API; only `/`
+shows a placeholder until the bundle is built.
 
 ## Features
 
@@ -84,7 +98,7 @@ All settings are environment variables (a `.env` file is loaded when present).
 | `CF_DAILY_LIMIT` | `1000` | Displayed/reporting limit in stats |
 | `INBOUND_SECRET` | — | If set, `POST /api/inbound` requires `X-EmailFlare-Secret` |
 | `AUTO_VERIFY_DOMAINS` | `false` | Treat domains as verified without DNS (local only) |
-| `STATIC_DIR` | `static` | Dashboard assets directory |
+| `STATIC_DIR` | — | Serve dashboard assets from this directory instead of the embedded bundle |
 | `RUST_LOG` | `emailflare=info,tower_http=info` | Log filter |
 
 The checked-in `.env` uses port **8788** because 8787 is commonly taken on dev
@@ -104,17 +118,16 @@ machines. Change `BIND` and `PUBLIC_URL` together.
 Two independent suites:
 
 ```bash
-# API/functional: 152 black-box checks, fresh database
+# API/functional: 161 black-box checks, fresh database
 rm -rf data && cargo run            # terminal 1
 pip install requests websockets
 python3 tests/e2e.py                # terminal 2
 
 # Browser E2E (real Chrome via puppeteer-core)
-cd tests/browser && npm install && node test.js
+cd tests/browser && npm install && E2E_BASE=http://127.0.0.1:8788 node ui.js
 ```
 
-See [docs/TESTING.md](docs/TESTING.md) for the coverage matrix and the order in
-which the browser scripts must run.
+See [docs/TESTING.md](docs/TESTING.md) for the coverage matrix.
 
 ## Project layout
 

@@ -22,17 +22,23 @@ async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<
     let rows = sqlx::query_as::<_, ApiKey>("SELECT * FROM api_keys ORDER BY created_at DESC")
         .fetch_all(&state.db)
         .await?;
-    Ok(Json(rows.into_iter().map(|r| json!({
-        "id": r.id,
-        "name": r.name,
-        "key_prefix": r.key_prefix,
-        "scope": r.scope,
-        "key_type": r.key_type,
-        "active": r.active,
-        "last_used_at": r.last_used_at,
-        "send_count": r.send_count,
-        "created_at": r.created_at,
-    })).collect()))
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "name": r.name,
+                    "key_prefix": r.key_prefix,
+                    "scope": r.scope,
+                    "key_type": r.key_type,
+                    "active": r.active,
+                    "last_used_at": r.last_used_at,
+                    "send_count": r.send_count,
+                    "created_at": r.created_at,
+                })
+            })
+            .collect(),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,10 +64,16 @@ async fn create(
         return Err(AppError::bad_request("type must be 'test' or 'live'"));
     }
     if !matches!(input.scope.as_str(), "global" | "domain" | "multi") {
-        return Err(AppError::bad_request("scope must be 'global', 'domain', or 'multi'"));
+        return Err(AppError::bad_request(
+            "scope must be 'global', 'domain', or 'multi'",
+        ));
     }
 
-    let prefix = if input.key_type == "test" { "eftest_" } else { "eflive_" };
+    let prefix = if input.key_type == "test" {
+        "eftest_"
+    } else {
+        "eflive_"
+    };
     let raw_key = format!("{}{}", prefix, random_hex(20));
     let id = new_id();
     let now = now_iso();
@@ -81,11 +93,13 @@ async fn create(
 
     if matches!(input.scope.as_str(), "domain" | "multi") {
         for domain_id in input.domain_ids.unwrap_or_default() {
-            sqlx::query("INSERT OR IGNORE INTO api_key_domains (api_key_id, domain_id) VALUES (?, ?)")
-                .bind(&id)
-                .bind(&domain_id)
-                .execute(&state.db)
-                .await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO api_key_domains (api_key_id, domain_id) VALUES (?, ?)",
+            )
+            .bind(&id)
+            .bind(&domain_id)
+            .execute(&state.db)
+            .await?;
         }
     }
 
@@ -99,18 +113,21 @@ async fn create(
     )
     .await?;
 
-    Ok((StatusCode::CREATED, Json(json!({
-        "id": id,
-        "name": input.name.trim(),
-        "key_prefix": &raw_key[..14],
-        "scope": input.scope,
-        "key_type": input.key_type,
-        "active": 1,
-        "last_used_at": null,
-        "send_count": 0,
-        "created_at": now,
-        "key": raw_key,
-    }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "name": input.name.trim(),
+            "key_prefix": &raw_key[..14],
+            "scope": input.scope,
+            "key_type": input.key_type,
+            "active": 1,
+            "last_used_at": null,
+            "send_count": 0,
+            "created_at": now,
+            "key": raw_key,
+        })),
+    ))
 }
 
 async fn revoke(
@@ -126,6 +143,14 @@ async fn revoke(
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("API key not found"));
     }
-    crate::audit::write_audit(&state, Some(&user.id), "api_key.revoke", Some("api_key"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "api_key.revoke",
+        Some("api_key"),
+        Some(&id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "revoked": true })))
 }

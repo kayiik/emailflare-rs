@@ -22,12 +22,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build dashboard
+        run: cd ui && npm ci && npm run build
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
         run: cargo build --locked
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - uses: actions/setup-python@v5
         with:

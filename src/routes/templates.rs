@@ -21,12 +21,34 @@ pub fn routes() -> Router<SharedState> {
         .route("/{id_or_slug}/preview", post(preview))
 }
 
-async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Template>>> {
+async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
     user.require_access("api")?;
-    Ok(Json(
+    let rows =
         sqlx::query_as::<_, Template>("SELECT * FROM templates ORDER BY is_system DESC, name ASC")
             .fetch_all(&state.db)
-            .await?,
+            .await?;
+    // The dashboard reads `variables` from the list, not only from the detail
+    // endpoint, so both return the same shape.
+    Ok(Json(
+        rows.into_iter()
+            .map(|template| {
+                let variables = template_variables(&template);
+                json!({
+                    "id": template.id,
+                    "name": template.name,
+                    "slug": template.slug,
+                    "subject": template.subject,
+                    "html_body": template.html_body,
+                    "text_body": template.text_body,
+                    "layout": template.layout,
+                    "is_system": template.is_system,
+                    "domain_id": template.domain_id,
+                    "created_at": template.created_at,
+                    "updated_at": template.updated_at,
+                    "variables": variables,
+                })
+            })
+            .collect(),
     ))
 }
 
@@ -43,14 +65,13 @@ async fn detail(
     Path(id_or_slug): Path<String>,
 ) -> AppResult<Json<Value>> {
     user.require_access("api")?;
-    let template = sqlx::query_as::<_, Template>(
-        "SELECT * FROM templates WHERE id = ? OR slug = ? LIMIT 1",
-    )
-    .bind(&id_or_slug)
-    .bind(&id_or_slug)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::not_found("Template not found"))?;
+    let template =
+        sqlx::query_as::<_, Template>("SELECT * FROM templates WHERE id = ? OR slug = ? LIMIT 1")
+            .bind(&id_or_slug)
+            .bind(&id_or_slug)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("Template not found"))?;
 
     let variables = template_variables(&template);
     Ok(Json(json!({
@@ -69,7 +90,7 @@ async fn detail(
     })))
 }
 
-fn template_variables(template: &Template) -> Vec<Value> {
+fn template_variables(template: &Template) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for source in [&template.subject, &template.html_body] {
         let mut rest = source.as_str();
@@ -87,9 +108,6 @@ fn template_variables(template: &Template) -> Vec<Value> {
         }
     }
     names
-        .into_iter()
-        .map(|name| json!({ "name": name, "required": false }))
-        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,17 +136,78 @@ fn validate_slug(slug: &str) -> AppResult<()> {
     Ok(())
 }
 
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in name.chars().flat_map(|c| c.to_lowercase()) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "template".to_string()
+    } else {
+        trimmed.chars().take(60).collect()
+    }
+}
+
+async fn unique_slug(
+    state: &SharedState,
+    base: &str,
+    ignore_id: Option<&str>,
+) -> AppResult<String> {
+    let mut candidate = base.to_string();
+    let mut n = 2;
+    loop {
+        let taken: Option<String> = match ignore_id {
+            Some(id) => {
+                sqlx::query_scalar("SELECT id FROM templates WHERE slug = ? AND id <> ? LIMIT 1")
+                    .bind(&candidate)
+                    .bind(id)
+                    .fetch_optional(&state.db)
+                    .await?
+            }
+            None => {
+                sqlx::query_scalar("SELECT id FROM templates WHERE slug = ? LIMIT 1")
+                    .bind(&candidate)
+                    .fetch_optional(&state.db)
+                    .await?
+            }
+        };
+        if taken.is_none() {
+            return Ok(candidate);
+        }
+        candidate = format!("{}-{}", base, n);
+        n += 1;
+    }
+}
+
 async fn create(
     State(state): State<SharedState>,
     user: CurrentUser,
     Json(input): Json<TemplateInput>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     user.require_access("api")?;
-    let slug = input.slug.unwrap_or_default();
-    validate_slug(&slug)?;
     if input.name.trim().is_empty() || input.subject.trim().is_empty() {
         return Err(AppError::bad_request("name and subject are required"));
     }
+    // An omitted slug is derived from the name, matching the dashboard.
+    let slug = match input
+        .slug
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(slug) => {
+            validate_slug(&slug)?;
+            unique_slug(&state, &slug, None).await?
+        }
+        None => unique_slug(&state, &slugify(input.name.trim()), None).await?,
+    };
 
     let id = new_id();
     let now = now_iso();
@@ -147,7 +226,15 @@ async fn create(
     .execute(&state.db)
     .await?;
 
-    crate::audit::write_audit(&state, Some(&user.id), "template.create", Some("template"), Some(&id), Some(&slug)).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "template.create",
+        Some("template"),
+        Some(&id),
+        Some(&slug),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id, "slug": slug }))))
 }
 
@@ -158,8 +245,28 @@ async fn update(
     Json(input): Json<TemplateInput>,
 ) -> AppResult<Json<Value>> {
     user.require_access("api")?;
-    let slug = input.slug.unwrap_or_default();
-    validate_slug(&slug)?;
+    let existing_slug: Option<String> =
+        sqlx::query_scalar("SELECT slug FROM templates WHERE id = ? OR slug = ? LIMIT 1")
+            .bind(&id)
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(existing_slug) = existing_slug else {
+        return Err(AppError::not_found(
+            "Template not found or is a system template",
+        ));
+    };
+    let slug = match input
+        .slug
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(slug) => {
+            validate_slug(&slug)?;
+            slug
+        }
+        None => existing_slug,
+    };
 
     let result = sqlx::query(
         "UPDATE templates SET name = ?, slug = ?, subject = ?, html_body = ?, text_body = ?, domain_id = ?, updated_at = ? WHERE (id = ? OR slug = ?) AND is_system = 0",
@@ -176,9 +283,19 @@ async fn update(
     .execute(&state.db)
     .await?;
     if result.rows_affected() == 0 {
-        return Err(AppError::not_found("Template not found or is a system template"));
+        return Err(AppError::not_found(
+            "Template not found or is a system template",
+        ));
     }
-    crate::audit::write_audit(&state, Some(&user.id), "template.update", Some("template"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "template.update",
+        Some("template"),
+        Some(&id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -194,9 +311,19 @@ async fn remove(
         .execute(&state.db)
         .await?;
     if result.rows_affected() == 0 {
-        return Err(AppError::not_found("Template not found or is a system template"));
+        return Err(AppError::not_found(
+            "Template not found or is a system template",
+        ));
     }
-    crate::audit::write_audit(&state, Some(&user.id), "template.delete", Some("template"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "template.delete",
+        Some("template"),
+        Some(&id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -216,14 +343,13 @@ async fn preview(
     Json(input): Json<PreviewInput>,
 ) -> AppResult<Json<Value>> {
     user.require_access("api")?;
-    let template = sqlx::query_as::<_, Template>(
-        "SELECT * FROM templates WHERE id = ? OR slug = ? LIMIT 1",
-    )
-    .bind(&id)
-    .bind(&id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::not_found("Template not found"))?;
+    let template =
+        sqlx::query_as::<_, Template>("SELECT * FROM templates WHERE id = ? OR slug = ? LIMIT 1")
+            .bind(&id)
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("Template not found"))?;
 
     let vars = input.variables.unwrap_or_default();
     let subject = apply_variables(&template.subject, &vars);
@@ -231,7 +357,12 @@ async fn preview(
         Some(layout) => render_layout(layout, &vars, "EmailFlare"),
         None => apply_variables(&template.html_body, &vars),
     };
-    let text = template.text_body.as_ref().map(|t| apply_variables(t, &vars));
+    let text = template
+        .text_body
+        .as_ref()
+        .map(|t| apply_variables(t, &vars));
 
-    Ok(Json(json!({ "subject": subject, "html": html, "text": text })))
+    Ok(Json(
+        json!({ "subject": subject, "html": html, "text": text }),
+    ))
 }

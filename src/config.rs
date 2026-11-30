@@ -21,18 +21,29 @@ pub struct Config {
     pub cf_daily_limit: i64,
     pub inbound_secret: Option<String>,
     pub auto_verify_domains: bool,
+    /// When set, `POST /api/setup` requires this exact token.
+    pub setup_token: Option<String>,
+    /// Trust `cf-connecting-ip` / `x-forwarded-for` for the client address.
+    pub trust_proxy: bool,
 }
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let _ = dotenvy::dotenv();
 
-        let mail_driver = match env::var("MAIL_DRIVER").unwrap_or_else(|_| "auto".into()).as_str() {
+        let mail_driver = match env::var("MAIL_DRIVER")
+            .unwrap_or_else(|_| "auto".into())
+            .as_str()
+        {
             "log" => MailDriver::Log,
             "cloudflare" => MailDriver::Cloudflare,
             _ => {
-                if env::var("CF_API_TOKEN").map(|v| !v.is_empty()).unwrap_or(false)
-                    && env::var("CF_ACCOUNT_ID").map(|v| !v.is_empty()).unwrap_or(false)
+                if env::var("CF_API_TOKEN")
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false)
+                    && env::var("CF_ACCOUNT_ID")
+                        .map(|v| !v.is_empty())
+                        .unwrap_or(false)
                 {
                     MailDriver::Cloudflare
                 } else {
@@ -49,8 +60,8 @@ impl Config {
             generated
         });
 
-        let database_url =
-            env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://data/emailflare.db?mode=rwc".into());
+        let database_url = env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "sqlite://data/emailflare.db?mode=rwc".into());
         let data_dir = env::var("DATA_DIR").unwrap_or_else(|_| "data".into());
         let public_url = env::var("PUBLIC_URL").unwrap_or_else(|_| "http://localhost:8788".into());
 
@@ -69,6 +80,10 @@ impl Config {
                 .unwrap_or(1000),
             inbound_secret: env::var("INBOUND_SECRET").ok().filter(|v| !v.is_empty()),
             auto_verify_domains: env::var("AUTO_VERIFY_DOMAINS")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+            setup_token: env::var("SETUP_TOKEN").ok().filter(|v| !v.is_empty()),
+            trust_proxy: env::var("TRUST_PROXY")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
         })

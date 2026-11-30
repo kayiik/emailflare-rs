@@ -5,8 +5,8 @@ WebSocket, and a local webhook receiver, exactly like a real client.
 
 | Suite | Location | What it proves |
 | --- | --- | --- |
-| API/functional | `tests/e2e.py` | 152 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
-| Browser | `tests/browser/` | The dashboard works in real Chrome: setup, inbox, sending, 2FA, invites, password reset |
+| API/functional | `tests/e2e.py` | 161 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
+| Browser | `tests/browser/ui.js` | The React dashboard works in real Chrome: setup/login, every route, API key creation, send, logs, inbound conversation |
 
 ## API/functional suite
 
@@ -26,7 +26,7 @@ python3 tests/e2e.py
 Expected output ends with:
 
 ```
-=== 152/152 checks passed, 0 failed ===
+=== 161/161 checks passed, 0 failed ===
 ```
 
 The script exits non-zero if any check fails and prints the failing name plus a
@@ -34,6 +34,7 @@ truncated response body. Environment overrides:
 
 - `E2E_BASE` — server origin (default `http://127.0.0.1:8788`)
 - `E2E_DB` — SQLite file used for direct assertions (default `data/emailflare.db`)
+- `E2E_DATA_DIR` — data directory holding attachment blobs (default: the directory of `E2E_DB`)
 
 The suite deletes nothing between runs; start from a fresh database every time
 (setup only succeeds once).
@@ -83,19 +84,19 @@ The suite deletes nothing between runs; start from a fresh database every time
 
 ## Browser suite
 
-See [tests/browser/README.md](../tests/browser/README.md) for prerequisites,
-the required run order, and the `LOGFILE` requirement for the password-reset
-script. The short version:
+See [tests/browser/README.md](../tests/browser/README.md) for prerequisites and
+environment overrides. The short version:
 
 ```bash
 cd tests/browser
 npm install
-node test.js          # fresh database
+E2E_BASE=http://127.0.0.1:8791 node ui.js
 ```
 
-The scripts assert UI state and write screenshots to
-`tests/browser/screenshots/`. They fail on any page error other than the
-expected pre-login `/api/auth/me` 401.
+`ui.js` walks every route of the React dashboard, creates an API key through
+the dialog, sends with it, and checks the logs page and an inbound
+conversation. Screenshots go to `tests/browser/screenshots-ui/`. It fails on any
+page or console error.
 
 ## Continuous integration
 

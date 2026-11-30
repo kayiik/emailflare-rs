@@ -1,63 +1,50 @@
-# Browser end-to-end tests
+# Browser end-to-end test
 
-These scripts drive the real dashboard in headless Chrome through
-[`puppeteer-core`](https://pptr.dev/). They use the system Chrome binary at
-`/usr/bin/google-chrome`; install Chrome/Chromium or edit `executablePath` in
-the scripts if yours lives elsewhere.
+`ui.js` drives the real React dashboard (the Vite build embedded in the Rust
+binary) in headless Chrome through [`puppeteer-core`](https://pptr.dev/). It is
+the only browser suite: the earlier `test.js`–`test5.js` scripts targeted the
+retired hand-written static UI and were removed with it. Their API coverage
+lives in [`../e2e.py`](../e2e.py).
 
 ```bash
 cd tests/browser
 npm install
-node test.js
+E2E_BASE=http://127.0.0.1:8791 node ui.js
 ```
 
-Screenshots and the generated API key are written to `tests/browser/screenshots/`
-(override with `SHOT_DIR=/tmp/shots`).
-
-## Scripts and prerequisites
-
-Each script expects a **fresh database** unless noted, because every run
-creates `admin@example.com` / `password123` through the setup screen.
-
-| Script | Covers | Database |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `test.js` | setup, domain, API key, template, inbox, send, inbound, thread reply, logs, stats | fresh |
-| `test2.js` | TOTP setup/enable, backup codes, invite creation and acceptance, member view, TOTP login and disable | fresh |
-| `test3.js` | domain, playground, suppression add/import, webhook, audit, users, people | fresh |
-| `test4.js` | forgot password → reset link from the log → login → change password | run after `test3.js` (needs an existing admin) |
-| `test5.js` | list creation and deletion | any database with `admin@example.com` / `password123` |
+| `E2E_BASE` | `http://127.0.0.1:8788` | Base URL of a running server |
+| `CHROME_PATH` | `C:\Program Files\Google\Chrome\Application\chrome.exe` on Windows, `/usr/bin/google-chrome` elsewhere | Chrome/Chromium binary |
+| `E2E_ADMIN_EMAIL` | `admin@example.com` | Admin used to log in |
+| `E2E_ADMIN_PASSWORD` | `password123` | Admin password |
+| `SHOT_DIR` | `tests/browser/screenshots-ui` | Where screenshots are written |
 
-`test4.js` reads the reset link from the server log:
+## What it checks
 
-```bash
-LOGFILE=/path/to/server.log node test4.js
-```
+1. Setup (on a fresh database) or login, then the app shell.
+2. Every top-level route renders with no page error and no console error:
+   inbox, people, sequences, inbox settings, developer overview/logs/templates/
+   playground/deliverability/suppressions/lists, domains, keys, settings,
+   settings/users, settings/security, settings/webhooks, settings/audit.
+3. An unknown path serves the SPA shell (history fallback) with `200`.
+4. The session survives a reload.
+5. An API key created through the dialog is usable: the script creates a
+   domain, sends a real message with that key through `/v1/send`, and finds the
+   subject in the logs page.
+6. Inbound mail posted to `/api/inbound` appears as a conversation in the
+   inbox.
 
-The server must be started with its stdout/stderr redirected to `LOGFILE` (the
-default `log` mail driver prints `password reset link (log driver): …`).
-
-## Suggested sequence
+The suite needs a running server. Start it on a scratch database so the
+setup screen is reachable:
 
 ```bash
 # terminal 1
-rm -rf data && cargo run 2>&1 | tee /tmp/emailflare.log
+BIND=127.0.0.1:8791 AUTO_VERIFY_DOMAINS=1 MAIL_DRIVER=log cargo run
 
 # terminal 2
-cd tests/browser && npm install
-
-# test.js
-node test.js
-
-# test2.js — restart with a fresh database first
-# test3.js — restart with a fresh database first
-LOGFILE=/tmp/emailflare.log node test4.js
-node test5.js
+cd tests/browser && E2E_BASE=http://127.0.0.1:8791 node ui.js
 ```
 
-Each "restart with a fresh database" means stopping the server, `rm -rf data`,
-and starting it again. The scripts fail fast if the setup/login screen does not
-match the expected state.
-
-Expected benign console noise: `/api/auth/me` returns `401` before login, which
-Chrome logs as a failed resource. Anything else is reported under
-`PAGE ERRORS`.
+Screenshots land in `tests/browser/screenshots-ui/`. The run fails on any page
+error or console error other than benign noise; there should be none.

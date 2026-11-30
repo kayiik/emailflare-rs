@@ -14,8 +14,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
 
 BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8788")
+WS_BASE = BASE.replace("https://", "wss://").replace("http://", "ws://")
 DB = os.environ.get("E2E_DB", "data/emailflare.db")
-DATA_DIR = os.path.dirname(os.path.abspath(DB))
+DATA_DIR = os.environ.get("E2E_DATA_DIR", os.path.dirname(os.path.abspath(DB)))
 HOOK_PORT = 8799
 
 results = []
@@ -195,6 +196,7 @@ r = send({"from": "hello@mail.example.com", "to": "casey@example.com", "subject"
           "variables": {"name": "Casey"}, "track": True}, key=test_key)
 check("test-key send accepted", r.status_code == 200, r.text)
 tests = admin.get("/api/test-emails").json()
+tests = tests["data"] if isinstance(tests, dict) else tests
 test_row = next((t for t in tests if t["subject"] == "E2E test capture"), None)
 check("test-key email captured", test_row is not None, tests[:2])
 check("test-key renders template variables", test_row is not None and "Hi Casey" in (test_row.get("html_body") or ""), test_row)
@@ -207,6 +209,8 @@ if pixel:
 if click:
     r = requests.get(BASE + click.group(0), allow_redirects=False, timeout=10)
     check("click redirect", r.status_code == 302 and r.headers.get("location") == "https://example.com/landing", r.headers)
+r = requests.get(BASE + "/v1/t/c/not-a-real-token?url=https://evil.example/phish", allow_redirects=False, timeout=10)
+check("unissued click link refused", r.status_code == 400, r.status_code)
 r = send({"from": "hello@mail.example.com", "to": "casey@example.com", "subject": "E2E click", "html": "<p>no link</p>"})
 check("send without link", r.status_code == 200, r.text)
 # suppression
@@ -329,6 +333,26 @@ check("attachment metadata", len(att_rows) == 1 and att_rows[0]["filename"] == "
 if att_rows:
     key = scalar("SELECT r2_key FROM attachments WHERE id=?", (att_rows[0]["id"],))
     check("attachment stored on disk", key and os.path.exists(os.path.join(DATA_DIR, key)), key)
+    r = admin.get(f"/api/inbox/attachments/{att_rows[0]['id']}")
+    check("attachment download", r.status_code == 200 and r.content == b"attachment body", r.status_code)
+    check("attachment download type", r.headers.get("content-disposition", "").startswith("attachment;"), r.headers)
+# A crafted filename must not escape the data directory.
+trav = "\r\n".join([
+    "From: Eve <eve@example.com>", "To: support@mail.example.com", "Subject: E2E traversal",
+    "Message-ID: <e2e-trav@example.com>", f"Content-Type: multipart/mixed; boundary={boundary}", "",
+    f"--{boundary}", "Content-Type: text/plain", "", "See attached.", "",
+    f"--{boundary}", "Content-Type: text/plain", 'Content-Disposition: attachment; filename="../../evil.txt"',
+    "Content-Transfer-Encoding: base64", "", base64.b64encode(b"escape attempt").decode(), "", f"--{boundary}--", "",
+])
+r = inbound(trav)
+trav_thread = r.json().get("threadId") if r.status_code == 200 else None
+trav_key = scalar("SELECT r2_key FROM attachments WHERE email_id IN (SELECT id FROM inbox_emails WHERE thread_id=?)", (trav_thread,)) if trav_thread else None
+check("attachment filename sanitised", bool(trav_key) and ".." not in trav_key.replace("attachments/", "", 1)
+      and os.path.abspath(os.path.join(DATA_DIR, trav_key)).startswith(os.path.abspath(DATA_DIR) + os.sep), trav_key)
+detail = admin.get(f"/api/inbox/threads/{thread_id}").json()
+check("thread detail shape", isinstance(detail.get("person"), dict) and isinstance(detail.get("thread"), list)
+      and detail["person"].get("email") == "alice@example.com", list(detail)[:8])
+check("thread messages carry attachments key", all("attachments" in m for m in detail.get("thread", [])), detail.get("thread", [])[:1])
 # bounce
 bounce = "\r\n".join([
     "From: Mailer Daemon <mailer-daemon@example.com>", "To: support@mail.example.com",
@@ -381,7 +405,7 @@ print("── websocket notifications ──────────────
 try:
     from websockets.sync.client import connect as ws_connect
     cookie = "ef_session=" + admin.cookies.get("ef_session")
-    with ws_connect("ws://127.0.0.1:8788/api/notifications/ws", additional_headers={"Cookie": cookie}) as ws:
+    with ws_connect(WS_BASE + "/api/notifications/ws", additional_headers={"Cookie": cookie}) as ws:
         hello = json.loads(ws.recv(timeout=5))
         check("websocket connects", hello.get("type") == "connected" and hello.get("userId") == admin_id, hello)
         ws_raw = "\r\n".join([
@@ -450,7 +474,7 @@ r = member.get("/api/inbox/people?search=alice")
 check("member people search", r.status_code == 200 and any(p["email"] == "alice@example.com" for p in r.json()["data"]), r.text[:160])
 try:
     member_cookie = "ef_session=" + member.cookies.get("ef_session")
-    with ws_connect("ws://127.0.0.1:8788/api/notifications/ws", additional_headers={"Cookie": member_cookie}) as ws:
+    with ws_connect(WS_BASE + "/api/notifications/ws", additional_headers={"Cookie": member_cookie}) as ws:
         hello = json.loads(ws.recv(timeout=5))
         check("member websocket connects", hello.get("type") == "connected" and hello.get("userId") == member_id, hello)
         assigned_raw = "\r\n".join([
@@ -484,6 +508,8 @@ check("totp setup secret", r.status_code == 200 and len(secret) >= 16 and r.json
 code = totp(secret)
 r = admin.post("/api/auth/totp/enable", json={"code": code})
 check("totp enable + backup codes", r.status_code == 200 and len(r.json().get("backupCodes", [])) == 8, r.text)
+r_setup = admin.post("/api/auth/totp/setup")
+check("totp setup refuses to reset an enabled secret", r_setup.status_code == 400, r_setup.text)
 backup = r.json()["backupCodes"][0]
 r = fresh.post(BASE + "/api/auth/login", json={"email": "admin@example.com", "password": "password123"})
 check("totp login blocked without code", r.status_code == 401 and "totp_required" in r.text, r.text)
@@ -507,6 +533,9 @@ admin.post("/api/auth/logout")
 check("old password rejected", admin.post(BASE + "/api/auth/login", json={"email": "admin@example.com", "password": "password123"}).status_code == 401)
 check("new password works", admin.post(BASE + "/api/auth/login", json={"email": "admin@example.com", "password": "password999"}).status_code == 200)
 admin.post("/api/auth/change-password", json={"currentPassword": "password999", "newPassword": "password123"})
+check("logout-all invalidates sessions", admin.post("/api/auth/logout-all").status_code == 200
+      and admin.get("/api/auth/me").status_code == 401)
+check("login after logout-all", admin.post(BASE + "/api/auth/login", json={"email": "admin@example.com", "password": "password123"}).status_code == 200)
 check("forgot-password generic response", requests.post(BASE + "/api/auth/forgot-password", json={"email": "admin@example.com"}).status_code == 200)
 check("bad reset token rejected", requests.post(BASE + "/api/auth/reset-password", json={"token": "x" * 40, "password": "password123"}).status_code == 400)
 

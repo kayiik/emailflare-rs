@@ -24,7 +24,11 @@ pub fn routes() -> Router<SharedState> {
 
 /// Routes mounted under `/api` that do not require a session.
 pub fn inbound_routes() -> Router<SharedState> {
-    Router::new().route("/inbound", post(inbound))
+    Router::new().route(
+        "/inbound",
+        // Inbound mail carries attachments; the 2 MiB default rejects real mail.
+        post(inbound).layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024)),
+    )
 }
 
 async fn unsubscribe_page(
@@ -78,14 +82,26 @@ async fn open_pixel(
     State(state): State<SharedState>,
     Path(token): Path<String>,
 ) -> AppResult<Response> {
-    sqlx::query(
-        "INSERT INTO email_events (id, email_log_id, token, kind, url, created_at) VALUES (?, NULL, ?, 'open', NULL, ?)",
+    // Only tokens that were actually issued by a send are recorded, so the
+    // endpoint cannot be used to flood the events table.
+    let log_id: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT email_log_id FROM email_events WHERE token = ? AND kind = 'issued' LIMIT 1",
     )
-    .bind(crate::util::new_id())
     .bind(&token)
-    .bind(now_iso())
-    .execute(&state.db)
+    .fetch_optional(&state.db)
     .await?;
+
+    if let Some(log_id) = log_id {
+        sqlx::query(
+            "INSERT INTO email_events (id, email_log_id, token, kind, url, created_at) VALUES (?, ?, ?, 'open', NULL, ?)",
+        )
+        .bind(crate::util::new_id())
+        .bind(log_id)
+        .bind(&token)
+        .bind(now_iso())
+        .execute(&state.db)
+        .await?;
+    }
     Ok(([(header::CONTENT_TYPE, "image/gif")], PIXEL_GIF).into_response())
 }
 
@@ -101,20 +117,31 @@ async fn click_redirect(
     if !target.starts_with("http://") && !target.starts_with("https://") {
         return Err(AppError::bad_request("url must be http(s)"));
     }
+
+    // The (token, url) pair must be one this service instrumented; without this
+    // check the endpoint is an open redirect for anyone who can build a link.
+    let log_id: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT email_log_id FROM email_events WHERE token = ? AND kind = 'issued_link' AND url = ? LIMIT 1",
+    )
+    .bind(&token)
+    .bind(&target)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(log_id) = log_id else {
+        return Err(AppError::bad_request("Invalid tracking link"));
+    };
+
     sqlx::query(
-        "INSERT INTO email_events (id, email_log_id, token, kind, url, created_at) VALUES (?, NULL, ?, 'click', ?, ?)",
+        "INSERT INTO email_events (id, email_log_id, token, kind, url, created_at) VALUES (?, ?, ?, 'click', ?, ?)",
     )
     .bind(crate::util::new_id())
+    .bind(log_id)
     .bind(&token)
     .bind(&target)
     .bind(now_iso())
     .execute(&state.db)
     .await?;
-    Ok((
-        StatusCode::FOUND,
-        [(header::LOCATION, target)],
-    )
-        .into_response())
+    Ok((StatusCode::FOUND, [(header::LOCATION, target)]).into_response())
 }
 
 /// Inbound mail webhook. Point Cloudflare Email Routing (or any MTA) here with

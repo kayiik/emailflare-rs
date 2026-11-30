@@ -48,14 +48,18 @@ pub async fn deliver(state: &AppState, msg: &OutboundMessage) -> AppResult<Deliv
                 html = msg.html.as_deref().map(str::len).unwrap_or(0),
                 "maildriver=log delivery"
             );
-            Ok(Delivery { id: format!("local-{}", new_id()) })
+            Ok(Delivery {
+                id: format!("local-{}", new_id()),
+            })
         }
         MailDriver::Cloudflare => {
             let (Some(token), Some(account)) = (
                 state.cfg.cf_api_token.as_deref(),
                 state.cfg.cf_account_id.as_deref(),
             ) else {
-                return Err(AppError::internal("Cloudflare credentials are not configured"));
+                return Err(AppError::internal(
+                    "Cloudflare credentials are not configured",
+                ));
             };
 
             let from: Value = match &msg.from_name {
@@ -80,12 +84,11 @@ pub async fn deliver(state: &AppState, msg: &OutboundMessage) -> AppResult<Deliv
                 body["reply_to"] = json!(reply_to);
             }
             if !msg.headers.is_empty() {
-                body["headers"] = json!(
-                    msg.headers
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect::<std::collections::BTreeMap<_, _>>()
-                );
+                body["headers"] = json!(msg
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<std::collections::BTreeMap<_, _>>());
             }
             if !msg.attachments.is_empty() {
                 body["attachments"] = json!(msg.attachments);
@@ -106,7 +109,9 @@ pub async fn deliver(state: &AppState, msg: &OutboundMessage) -> AppResult<Deliv
             let status = response.status();
             let payload: Value = response.json().await.unwrap_or_else(|_| json!({}));
 
-            if !status.is_success() || payload.get("success").and_then(Value::as_bool) == Some(false) {
+            if !status.is_success()
+                || payload.get("success").and_then(Value::as_bool) == Some(false)
+            {
                 let message = payload
                     .get("errors")
                     .and_then(Value::as_array)

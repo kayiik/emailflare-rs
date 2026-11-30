@@ -81,9 +81,10 @@ async fn list_suppressions(
 
 async fn export_csv(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Response> {
     user.require_admin()?;
-    let rows = sqlx::query_as::<_, Suppression>("SELECT * FROM suppressions ORDER BY created_at DESC")
-        .fetch_all(&state.db)
-        .await?;
+    let rows =
+        sqlx::query_as::<_, Suppression>("SELECT * FROM suppressions ORDER BY created_at DESC")
+            .fetch_all(&state.db)
+            .await?;
     let mut csv = String::from("email,reason,list_id,created_at\n");
     for row in rows {
         csv.push_str(&format!(
@@ -94,11 +95,7 @@ async fn export_csv(State(state): State<SharedState>, user: CurrentUser) -> AppR
             csv_cell(&row.created_at)
         ));
     }
-    Ok((
-        [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
-        csv,
-    )
-        .into_response())
+    Ok(([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], csv).into_response())
 }
 
 fn csv_cell(value: &str) -> String {
@@ -130,8 +127,19 @@ async fn add_suppression(
     }
     let reason = input.reason.unwrap_or_else(|| "manual".into());
     suppress(&state, &email, &reason, input.list_id.as_deref()).await?;
-    crate::audit::write_audit(&state, Some(&user.id), "suppression.add", Some("suppression"), None, Some(&email)).await?;
-    Ok((axum::http::StatusCode::CREATED, Json(json!({ "ok": true, "email": email }))))
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "suppression.add",
+        Some("suppression"),
+        None,
+        Some(&email),
+    )
+    .await?;
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(json!({ "ok": true, "email": email })),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,7 +164,15 @@ async fn import_suppressions(
             imported += 1;
         }
     }
-    crate::audit::write_audit(&state, Some(&user.id), "suppression.import", Some("suppression"), None, None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "suppression.import",
+        Some("suppression"),
+        None,
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "imported": imported })))
 }
 
@@ -173,11 +189,22 @@ async fn remove_suppression(
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("Suppression not found"));
     }
-    crate::audit::write_audit(&state, Some(&user.id), "suppression.delete", Some("suppression"), Some(&id), None).await?;
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "suppression.delete",
+        Some("suppression"),
+        Some(&id),
+        None,
+    )
+    .await?;
     Ok(Json(json!({ "deleted": true })))
 }
 
-async fn list_lists(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<EmailList>>> {
+async fn list_lists(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<EmailList>>> {
     user.require_access("api")?;
     Ok(Json(
         sqlx::query_as::<_, EmailList>("SELECT * FROM lists ORDER BY created_at DESC")

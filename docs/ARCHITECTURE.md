@@ -26,8 +26,9 @@ local equivalent.
 4. Build `AppState` (pool, config, HTTP client, rate-limit map, notification
    channel).
 5. Spawn the scheduler loop.
-6. Serve `routes::router` on `BIND`; static files come from `STATIC_DIR`
-   (default `static/`), with `index.html` as the SPA fallback.
+6. Serve `routes::router` on `BIND`; dashboard assets come from `ui/dist`,
+   embedded at compile time with `rust-embed` (override with `STATIC_DIR`),
+   with `index.html` as the SPA fallback.
 
 Graceful shutdown is Ctrl-C only.
 
@@ -166,6 +167,7 @@ members. The broadcast channel is in-process, so a restart drops connections
 - New inbound handling: `inbound.rs` classification and `handle_raw`.
 - New API area: add `src/routes/<area>.rs`, mount it in `routes/mod.rs`, and add
   checks to `tests/e2e.py`.
-- New dashboard page: `static/index.html` section + `static/app.js` route.
+- New dashboard page: `ui/src/components/pages/` + a route in `ui/src/App.tsx`,
+  then `npm run build` in `ui/` to refresh the embedded bundle.
 - Schema changes: add a numbered file under `migrations/`; sqlx applies it on
   start.

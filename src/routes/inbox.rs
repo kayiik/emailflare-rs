@@ -1,11 +1,5 @@
 use std::collections::HashMap;
 
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::routing::{get, patch, post, put};
-use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use crate::mailer::{self, OutboundAttachment, OutboundMessage};
@@ -16,6 +10,13 @@ use crate::threading::{
     build_reply_to_address, resolve_thread_id, thread_message_id, upsert_person,
 };
 use crate::util::{is_email, new_id, now_iso};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
 
 pub fn routes() -> Router<SharedState> {
     Router::new()
@@ -25,6 +26,7 @@ pub fn routes() -> Router<SharedState> {
         .merge(compose_routes())
         .merge(inbox_templates_routes())
         .merge(sequences_routes())
+        .route("/inbox/attachments/{id}", get(download_attachment))
 }
 
 // ── Inboxes ──────────────────────────────────────────────────────────────────
@@ -32,9 +34,15 @@ pub fn routes() -> Router<SharedState> {
 fn inboxes_routes() -> Router<SharedState> {
     Router::new()
         .route("/inbox/inboxes", get(list_inboxes).post(create_inbox))
-        .route("/inbox/inboxes/{id}", put(update_inbox).delete(delete_inbox))
+        .route(
+            "/inbox/inboxes/{id}",
+            put(update_inbox).delete(delete_inbox),
+        )
         .route("/inbox/inboxes/{id}/routing", post(configure_routing))
-        .route("/inbox/inboxes/{id}/members", get(list_members).post(add_member))
+        .route(
+            "/inbox/inboxes/{id}/members",
+            get(list_members).post(add_member),
+        )
         .route(
             "/inbox/inboxes/{id}/members/{user_id}",
             axum::routing::delete(remove_member),
@@ -55,7 +63,10 @@ fn inbox_json(inbox: Inbox) -> Value {
     })
 }
 
-async fn list_inboxes(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
+async fn list_inboxes(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<Value>>> {
     user.require_access("inbox")?;
     let rows = if user.is_admin() {
         sqlx::query_as::<_, Inbox>("SELECT * FROM inboxes ORDER BY created_at DESC")
@@ -92,17 +103,20 @@ async fn create_inbox(
     if !is_email(&email) {
         return Err(AppError::bad_request("email must be valid"));
     }
-    let existing: Option<String> = sqlx::query_scalar("SELECT id FROM inboxes WHERE email = ? LIMIT 1")
-        .bind(&email)
-        .fetch_optional(&state.db)
-        .await?;
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM inboxes WHERE email = ? LIMIT 1")
+            .bind(&email)
+            .fetch_optional(&state.db)
+            .await?;
     if existing.is_some() {
         return Err(AppError::conflict("Inbox already exists"));
     }
 
     let mode = input.mode.unwrap_or_else(|| "thread".into());
     if mode != "thread" && mode != "individual" {
-        return Err(AppError::bad_request("mode must be 'thread' or 'individual'"));
+        return Err(AppError::bad_request(
+            "mode must be 'thread' or 'individual'",
+        ));
     }
     let display_name = input
         .display_name
@@ -123,14 +137,25 @@ async fn create_inbox(
     .execute(&state.db)
     .await?;
 
-    crate::audit::write_audit(&state, Some(&user.id), "inbox.create", Some("inbox"), Some(&id), Some(&email)).await?;
-    Ok((StatusCode::CREATED, Json(json!({
-        "id": id,
-        "email": email,
-        "display_name": display_name,
-        "mode": mode,
-        "routing": { "configured": configured, "error": error },
-    }))))
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "inbox.create",
+        Some("inbox"),
+        Some(&id),
+        Some(&email),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "email": email,
+            "display_name": display_name,
+            "mode": mode,
+            "routing": { "configured": configured, "error": error },
+        })),
+    ))
 }
 
 /// Email Routing configuration is owned by Cloudflare. The standalone server
@@ -175,10 +200,11 @@ async fn update_inbox(
     Json(input): Json<InboxInput>,
 ) -> AppResult<Json<Value>> {
     user.require_admin()?;
-    let existing: Option<String> = sqlx::query_scalar("SELECT id FROM inboxes WHERE id = ? LIMIT 1")
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?;
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM inboxes WHERE id = ? LIMIT 1")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
     if existing.is_none() {
         return Err(AppError::not_found("Inbox not found"));
     }
@@ -191,7 +217,9 @@ async fn update_inbox(
     }
     if let Some(mode) = input.mode {
         if mode != "thread" && mode != "individual" {
-            return Err(AppError::bad_request("mode must be 'thread' or 'individual'"));
+            return Err(AppError::bad_request(
+                "mode must be 'thread' or 'individual'",
+            ));
         }
         sqlx::query("UPDATE inboxes SET mode = ? WHERE id = ?")
             .bind(mode)
@@ -412,7 +440,9 @@ async fn list_threads(
     let assigned = assigned_inbox_emails(&state, &user).await?;
 
     if !user.is_admin() && assigned.is_empty() {
-        return Ok(Json(json!({ "data": [], "total": 0, "page": page, "limit": limit, "pages": 0 })));
+        return Ok(Json(
+            json!({ "data": [], "total": 0, "page": page, "limit": limit, "pages": 0 }),
+        ));
     }
 
     let view = match params.get("view").map(String::as_str) {
@@ -432,12 +462,23 @@ async fn list_threads(
     let mut values: Vec<String> = Vec::new();
 
     conditions.push(match view {
-        "archived" => "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_archived = 1)".to_string(),
-        "starred" => "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_starred = 1)".to_string(),
-        _ => "m.thread_id NOT IN (SELECT thread_id FROM thread_state WHERE is_archived = 1)".to_string(),
+        "archived" => {
+            "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_archived = 1)".to_string()
+        }
+        "starred" => {
+            "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_starred = 1)".to_string()
+        }
+        _ => "m.thread_id NOT IN (SELECT thread_id FROM thread_state WHERE is_archived = 1)"
+            .to_string(),
     });
 
     if let Some(inbox) = params.get("inbox") {
+        if !user.is_admin() && !assigned.iter().any(|a| a == inbox) {
+            // Same answer as an empty inbox: do not confirm that the address exists.
+            return Ok(Json(
+                json!({ "data": [], "total": 0, "page": page, "limit": limit, "pages": 0 }),
+            ));
+        }
         conditions.push("m.inbox_address = ?".to_string());
         values.push(inbox.clone());
     } else if !user.is_admin() {
@@ -459,7 +500,11 @@ async fn list_threads(
     }
 
     let where_clause = format!("WHERE {}", conditions.join(" AND "));
-    let having_clause = if view == "unread" { "HAVING unread_count > 0" } else { "" };
+    let having_clause = if view == "unread" {
+        "HAVING unread_count > 0"
+    } else {
+        ""
+    };
 
     let sql = format!(
         "{} {} GROUP BY m.thread_id {} ORDER BY last_message_at DESC LIMIT ? OFFSET ?",
@@ -491,7 +536,10 @@ async fn list_threads(
     })))
 }
 
-async fn thread_counts(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
+async fn thread_counts(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+) -> AppResult<Json<Value>> {
     user.require_access("inbox")?;
     let assigned = assigned_inbox_emails(&state, &user).await?;
     if !user.is_admin() && assigned.is_empty() {
@@ -535,10 +583,16 @@ async fn thread_counts(State(state): State<SharedState>, user: CurrentUser) -> A
         .map(|(address, n)| (address, json!(n)))
         .collect();
 
-    Ok(Json(json!({ "unread": unread, "starred": starred, "perInbox": per_inbox })))
+    Ok(Json(
+        json!({ "unread": unread, "starred": starred, "perInbox": per_inbox }),
+    ))
 }
 
-async fn can_access_thread(state: &SharedState, user: &CurrentUser, thread_id: &str) -> AppResult<bool> {
+async fn can_access_thread(
+    state: &SharedState,
+    user: &CurrentUser,
+    thread_id: &str,
+) -> AppResult<bool> {
     if user.is_admin() {
         return Ok(true);
     }
@@ -581,6 +635,63 @@ async fn thread_detail(
     .fetch_all(&state.db)
     .await?;
 
+    // Attachments belong to inbound messages; group them by message id.
+    let attachment_rows = sqlx::query_as::<_, (String, String, String, String, i64)>(
+        "SELECT id, email_id, filename, content_type, size FROM attachments \
+         WHERE email_id IN (SELECT id FROM inbox_emails WHERE thread_id = ?)",
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut attachments_by_email: HashMap<String, Vec<Value>> = HashMap::new();
+    for (att_id, email_id, filename, content_type, size) in attachment_rows {
+        attachments_by_email
+            .entry(email_id)
+            .or_default()
+            .push(json!({
+                "id": att_id,
+                "filename": filename,
+                "content_type": content_type,
+                "size": size,
+            }));
+    }
+
+    let person = match inbound.first() {
+        Some(first) => {
+            sqlx::query_as::<_, Person>("SELECT * FROM people WHERE id = ? LIMIT 1")
+                .bind(&first.person_id)
+                .fetch_optional(&state.db)
+                .await?
+        }
+        None => None,
+    };
+    let person_email = person
+        .as_ref()
+        .map(|p| p.email.clone())
+        .or_else(|| outbound.first().map(|e| e.to_address.clone()));
+    let person_name = person.as_ref().and_then(|p| p.name.clone());
+    let person_id = person
+        .as_ref()
+        .map(|p| p.id.clone())
+        .or_else(|| outbound.first().and_then(|e| e.person_id.clone()));
+    let inbox_address = inbound
+        .first()
+        .map(|e| e.inbox_address.clone())
+        .or_else(|| outbound.first().map(|e| e.from_address.clone()));
+
+    let (unread_count, total_count) = match &person_id {
+        Some(pid) => {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0), COUNT(*) \
+             FROM inbox_emails WHERE person_id = ?",
+            )
+            .bind(pid)
+            .fetch_one(&state.db)
+            .await?
+        }
+        None => (0, 0),
+    };
+
     let mut messages: Vec<(String, Value)> = Vec::new();
     for email in &inbound {
         messages.push((
@@ -589,14 +700,23 @@ async fn thread_detail(
                 "id": email.id,
                 "direction": "inbound",
                 "person_id": email.person_id,
-                "from": email.inbox_address,
+                "from": person_email.clone().unwrap_or_else(|| email.inbox_address.clone()),
                 "to": email.inbox_address,
+                "inbox_address": email.inbox_address,
+                "thread_id": email.thread_id,
                 "subject": email.subject,
                 "body_html": email.body_html,
                 "body_text": email.body_text,
+                "body_r2_key": email.body_r2_key,
                 "message_id": email.message_id,
-                "is_read": email.is_read == 1,
+                "in_reply_to": email.in_reply_to,
+                "references": email.references,
+                "spf": email.spf,
+                "dkim": email.dkim,
+                "dmarc": email.dmarc,
+                "is_read": email.is_read,
                 "timestamp": email.received_at,
+                "attachments": attachments_by_email.get(&email.id).cloned().unwrap_or_default(),
             }),
         ));
     }
@@ -609,30 +729,25 @@ async fn thread_detail(
                 "person_id": email.person_id,
                 "from": email.from_address,
                 "to": email.to_address,
+                "inbox_address": email.from_address,
+                "thread_id": email.thread_id,
                 "subject": email.subject,
                 "body_html": email.body_html,
                 "body_text": email.body_text,
+                "body_r2_key": Value::Null,
                 "message_id": email.message_id,
+                "in_reply_to": email.in_reply_to,
+                "references": email.references,
+                "is_read": 1,
                 "status": email.status,
                 "timestamp": email.sent_at,
+                "attachments": [],
             }),
         ));
     }
     messages.sort_by(|a, b| a.0.cmp(&b.0));
-    let messages: Vec<Value> = messages.into_iter().map(|(_, v)| v).collect();
-
-    let attachments = sqlx::query_as::<_, (String, String, String, String, i64)>(
-        "SELECT id, email_id, filename, content_type, size FROM attachments WHERE email_id IN (SELECT id FROM inbox_emails WHERE thread_id = ?)",
-    )
-    .bind(&id)
-    .fetch_all(&state.db)
-    .await?;
-    let attachments: Vec<Value> = attachments
-        .into_iter()
-        .map(|(id, email_id, filename, content_type, size)| {
-            json!({ "id": id, "email_id": email_id, "filename": filename, "content_type": content_type, "size": size })
-        })
-        .collect();
+    let thread: Vec<Value> = messages.into_iter().map(|(_, v)| v).collect();
+    let total = thread.len() as i64;
 
     let state_row = sqlx::query_as::<_, (i64, i64)>(
         "SELECT is_starred, is_archived FROM thread_state WHERE thread_id = ? LIMIT 1",
@@ -642,36 +757,27 @@ async fn thread_detail(
     .await?;
     let (is_starred, is_archived) = state_row.unwrap_or((0, 0));
 
-    let meta = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>, String)>(
-        "SELECT COALESCE((SELECT p.email FROM people p JOIN inbox_emails ie ON ie.person_id = p.id WHERE ie.thread_id = ? LIMIT 1),
-                         (SELECT to_address FROM sent_inbox_emails WHERE thread_id = ? LIMIT 1)) AS email,
-                (SELECT p.name FROM people p JOIN inbox_emails ie ON ie.person_id = p.id WHERE ie.thread_id = ? LIMIT 1) AS name,
-                (SELECT inbox_address FROM inbox_emails WHERE thread_id = ? LIMIT 1) AS inbox,
-                COALESCE((SELECT subject FROM inbox_emails WHERE thread_id = ? ORDER BY received_at DESC LIMIT 1),
-                         (SELECT subject FROM sent_inbox_emails WHERE thread_id = ? ORDER BY sent_at DESC LIMIT 1),
-                         '(No subject)') AS subject",
-    )
-    .bind(&id)
-    .bind(&id)
-    .bind(&id)
-    .bind(&id)
-    .bind(&id)
-    .bind(&id)
-    .fetch_one(&state.db)
-    .await?;
-
     Ok(Json(json!({
         "id": id,
         "thread_id": id,
-        "subject": meta.3,
-        "email": meta.0,
-        "counterparty_email": meta.0,
-        "name": meta.1,
-        "inbox_address": meta.2,
+        "person": {
+            "id": person_id,
+            "email": person_email,
+            "name": person_name,
+            "inbox_address": inbox_address,
+            "unread_count": unread_count,
+            "total_count": total_count,
+            "last_email_at": thread.last().and_then(|m| m.get("timestamp").cloned()),
+        },
+        "thread": thread,
+        "messages": thread,
+        "attachments": attachments_by_email.values().flatten().cloned().collect::<Vec<Value>>(),
         "is_starred": is_starred == 1,
         "is_archived": is_archived == 1,
-        "messages": messages,
-        "attachments": attachments,
+        "total": total,
+        "page": 1,
+        "limit": total.max(1),
+        "pages": 1,
     })))
 }
 
@@ -750,7 +856,7 @@ async fn thread_state(
             .bind(&now)
             .bind(&id)
             .execute(&state.db)
-        .await?;
+            .await?;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -760,6 +866,7 @@ async fn thread_state(
 fn people_routes() -> Router<SharedState> {
     Router::new()
         .route("/inbox/people", get(list_people))
+        .route("/inbox/people/import", post(import_people))
         .route("/inbox/people/{id}", get(person_detail))
         .route("/inbox/people/{id}/thread", get(person_thread))
         .route("/inbox/people/{id}/mark-read", post(person_mark_read))
@@ -774,7 +881,9 @@ async fn list_people(
     let (page, limit, offset) = paginate(&params);
     let assigned = assigned_inbox_emails(&state, &user).await?;
     if !user.is_admin() && assigned.is_empty() {
-        return Ok(Json(json!({ "data": [], "total": 0, "page": page, "limit": limit, "pages": 0 })));
+        return Ok(Json(
+            json!({ "data": [], "total": 0, "page": page, "limit": limit, "pages": 0 }),
+        ));
     }
 
     let mut conditions: Vec<String> = Vec::new();
@@ -802,7 +911,18 @@ async fn list_people(
          FROM people p LEFT JOIN inbox_emails ie ON ie.person_id = p.id {} GROUP BY p.id ORDER BY last_email_at DESC LIMIT ? OFFSET ?",
         where_clause
     );
-    let mut query = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, String, i64, Option<String>)>(&sql);
+    let mut query = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            i64,
+            Option<String>,
+        ),
+    >(&sql);
     for value in &values {
         query = query.bind(value);
     }
@@ -834,6 +954,21 @@ async fn list_people(
     })))
 }
 
+/// A non-admin may only see people whose mail arrived on one of their inboxes.
+async fn can_access_person(
+    state: &SharedState,
+    user: &CurrentUser,
+    inbox_address: Option<&str>,
+) -> AppResult<bool> {
+    if user.is_admin() {
+        return Ok(true);
+    }
+    let assigned = assigned_inbox_emails(state, user).await?;
+    Ok(inbox_address
+        .map(|addr| assigned.iter().any(|a| a == addr))
+        .unwrap_or(false))
+}
+
 async fn person_detail(
     State(state): State<SharedState>,
     user: CurrentUser,
@@ -845,6 +980,9 @@ async fn person_detail(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| AppError::not_found("Person not found"))?;
+    if !can_access_person(&state, &user, person.inbox_address.as_deref()).await? {
+        return Err(AppError::not_found("Person not found"));
+    }
 
     let threads = sqlx::query_as::<_, (String, String, String)>(
         "SELECT thread_id, subject, received_at FROM inbox_emails WHERE person_id = ? ORDER BY received_at DESC",
@@ -881,6 +1019,9 @@ async fn person_thread(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| AppError::not_found("Person not found"))?;
+    if !can_access_person(&state, &user, person.inbox_address.as_deref()).await? {
+        return Err(AppError::not_found("Person not found"));
+    }
 
     let emails = sqlx::query_as::<_, InboxEmail>(
         "SELECT * FROM inbox_emails WHERE person_id = ? ORDER BY received_at ASC",
@@ -889,20 +1030,112 @@ async fn person_thread(
     .fetch_all(&state.db)
     .await?;
 
-    let messages: Vec<Value> = emails
-        .into_iter()
-        .map(|e| {
+    let attachments = sqlx::query_as::<_, (String, String, String, String, i64)>(
+        "SELECT id, email_id, filename, content_type, size FROM attachments \
+         WHERE email_id IN (SELECT id FROM inbox_emails WHERE person_id = ?)",
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut by_email: HashMap<String, Vec<Value>> = HashMap::new();
+    for (att_id, email_id, filename, content_type, size) in attachments {
+        by_email.entry(email_id).or_default().push(json!({
+            "id": att_id,
+            "filename": filename,
+            "content_type": content_type,
+            "size": size,
+        }));
+    }
+
+    let outbound = sqlx::query_as::<_, SentEmail>(
+        "SELECT * FROM sent_inbox_emails WHERE person_id = ? ORDER BY sent_at ASC",
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut messages: Vec<(String, Value)> = Vec::new();
+    for e in emails {
+        messages.push((
+            e.received_at.clone(),
             json!({
-                "id": e.id, "direction": "inbound", "thread_id": e.thread_id,
-                "subject": e.subject, "body_html": e.body_html, "body_text": e.body_text,
-                "timestamp": e.received_at, "is_read": e.is_read == 1,
-            })
-        })
-        .collect();
+                "id": e.id,
+                "direction": "inbound",
+                "person_id": e.person_id,
+                "from": person.email,
+                "to": e.inbox_address,
+                "inbox_address": e.inbox_address,
+                "thread_id": e.thread_id,
+                "subject": e.subject,
+                "body_html": e.body_html,
+                "body_text": e.body_text,
+                "body_r2_key": e.body_r2_key,
+                "message_id": e.message_id,
+                "in_reply_to": e.in_reply_to,
+                "references": e.references,
+                "spf": e.spf,
+                "dkim": e.dkim,
+                "dmarc": e.dmarc,
+                "is_read": e.is_read,
+                "timestamp": e.received_at,
+                "attachments": by_email.get(&e.id).cloned().unwrap_or_default(),
+            }),
+        ));
+    }
+    for e in outbound {
+        messages.push((
+            e.sent_at.clone(),
+            json!({
+                "id": e.id,
+                "direction": "outbound",
+                "person_id": e.person_id,
+                "from": e.from_address,
+                "to": e.to_address,
+                "inbox_address": e.from_address,
+                "thread_id": e.thread_id,
+                "subject": e.subject,
+                "body_html": e.body_html,
+                "body_text": e.body_text,
+                "body_r2_key": Value::Null,
+                "message_id": e.message_id,
+                "in_reply_to": e.in_reply_to,
+                "references": e.references,
+                "is_read": 1,
+                "status": e.status,
+                "timestamp": e.sent_at,
+                "attachments": [],
+            }),
+        ));
+    }
+    messages.sort_by(|a, b| a.0.cmp(&b.0));
+    let thread: Vec<Value> = messages.into_iter().map(|(_, v)| v).collect();
+    let total = thread.len() as i64;
+
+    let (unread_count, total_count): (i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0), COUNT(*) \
+         FROM inbox_emails WHERE person_id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await?;
 
     Ok(Json(json!({
-        "id": person.id, "email": person.email, "name": person.name,
-        "inbox_address": person.inbox_address, "messages": messages,
+        "person": {
+            "id": person.id,
+            "email": person.email,
+            "name": person.name,
+            "inbox_address": person.inbox_address,
+            "unread_count": unread_count,
+            "total_count": total_count,
+            "last_email_at": thread.last().and_then(|m| m.get("timestamp").cloned()),
+        },
+        "thread": thread,
+        "messages": thread,
+        "attachments": by_email.values().flatten().cloned().collect::<Vec<Value>>(),
+        "total": total,
+        "page": 1,
+        "limit": total.max(1),
+        "pages": 1,
     })))
 }
 
@@ -912,11 +1145,180 @@ async fn person_mark_read(
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     user.require_access("inbox")?;
+    let person = sqlx::query_as::<_, Person>("SELECT * FROM people WHERE id = ? LIMIT 1")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::not_found("Person not found"))?;
+    if !can_access_person(&state, &user, person.inbox_address.as_deref()).await? {
+        return Err(AppError::not_found("Person not found"));
+    }
     sqlx::query("UPDATE inbox_emails SET is_read = 1 WHERE person_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ── Attachments ──────────────────────────────────────────────────────────────
+
+async fn download_attachment(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    user.require_access("inbox")?;
+    let row = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT a.filename, a.content_type, a.r2_key, ie.inbox_address
+         FROM attachments a JOIN inbox_emails ie ON ie.id = a.email_id
+         WHERE a.id = ? LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::not_found("Attachment not found"))?;
+    let (filename, content_type, r2_key, inbox_address) = row;
+
+    if !user.is_admin() {
+        let assigned = assigned_inbox_emails(&state, &user).await?;
+        if !assigned.iter().any(|a| a == &inbox_address) {
+            return Err(AppError::not_found("Attachment not found"));
+        }
+    }
+
+    // `r2_key` is generated by this service, but it still gets validated so a
+    // corrupted or hand-edited row cannot read outside the data directory.
+    let Some(rel) = crate::routes::safe_relative(&r2_key) else {
+        return Err(AppError::internal("Invalid attachment key"));
+    };
+    let path = std::path::Path::new(&state.cfg.data_dir).join(rel);
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| AppError::not_found("Attachment file is missing"))?;
+
+    let disposition = format!(
+        "attachment; filename=\"{}\"",
+        filename.replace('"', "").replace(['\r', '\n'], "")
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+// ── People import ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct ImportPeopleInput {
+    #[serde(default)]
+    people: Vec<ImportPerson>,
+    /// Alternative shape: raw CSV text with `email,name` columns.
+    #[serde(default)]
+    csv: Option<String>,
+    #[serde(default)]
+    inbox_address: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportPerson {
+    email: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    inbox_address: Option<String>,
+}
+
+async fn import_people(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Json(input): Json<ImportPeopleInput>,
+) -> AppResult<Json<Value>> {
+    user.require_access("inbox")?;
+
+    let mut entries: Vec<(String, Option<String>, Option<String>)> = input
+        .people
+        .into_iter()
+        .map(|p| (p.email, p.name, p.inbox_address))
+        .collect();
+
+    if let Some(csv) = input.csv {
+        for line in csv.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.to_ascii_lowercase().starts_with("email,") {
+                continue;
+            }
+            let mut parts = line.split(',');
+            if let Some(email) = parts.next() {
+                let email = email.trim();
+                if email.is_empty() {
+                    continue;
+                }
+                let name = parts
+                    .next()
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty());
+                entries.push((email.to_string(), name, None));
+            }
+        }
+    }
+
+    let assigned = assigned_inbox_emails(&state, &user).await?;
+    let mut imported = 0i64;
+    let mut skipped = 0i64;
+    let mut errors: Vec<Value> = Vec::new();
+
+    for (email, name, inbox) in entries {
+        let email = email.trim().to_ascii_lowercase();
+        if !is_email(&email) {
+            errors.push(json!({ "email": email, "error": "invalid address" }));
+            continue;
+        }
+        let inbox_address = inbox
+            .or_else(|| input.inbox_address.clone())
+            .or_else(|| assigned.first().cloned());
+        if !user.is_admin() {
+            match &inbox_address {
+                Some(addr) if assigned.iter().any(|a| a == addr) => {}
+                _ => {
+                    errors.push(json!({ "email": email, "error": "no access to this inbox" }));
+                    continue;
+                }
+            }
+        }
+
+        let existing: Option<String> =
+            sqlx::query_scalar("SELECT id FROM people WHERE email = ? LIMIT 1")
+                .bind(&email)
+                .fetch_optional(&state.db)
+                .await?;
+        if existing.is_some() {
+            skipped += 1;
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO people (id, email, name, inbox_address, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(new_id())
+        .bind(&email)
+        .bind(&name)
+        .bind(&inbox_address)
+        .bind(now_iso())
+        .execute(&state.db)
+        .await?;
+        imported += 1;
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "imported": imported,
+        "skipped": skipped,
+        "errors": errors,
+    })))
 }
 
 // ── Compose ──────────────────────────────────────────────────────────────────
@@ -963,7 +1365,9 @@ async fn compose(
     let from = input.from.trim().to_ascii_lowercase();
     let to = input.to.trim().to_ascii_lowercase();
     if !is_email(&from) || !is_email(&to) {
-        return Err(AppError::bad_request("from and to must be valid email addresses"));
+        return Err(AppError::bad_request(
+            "from and to must be valid email addresses",
+        ));
     }
     if input.subject.trim().is_empty() {
         return Err(AppError::bad_request("subject is required"));
@@ -1003,12 +1407,11 @@ async fn compose(
     )
     .await?;
 
-    let display_name: Option<String> = sqlx::query_scalar(
-        "SELECT display_name FROM inboxes WHERE email = ? LIMIT 1",
-    )
-    .bind(&from)
-    .fetch_optional(&state.db)
-    .await?;
+    let display_name: Option<String> =
+        sqlx::query_scalar("SELECT display_name FROM inboxes WHERE email = ? LIMIT 1")
+            .bind(&from)
+            .fetch_optional(&state.db)
+            .await?;
     let from_name = input
         .from_name
         .filter(|n| !n.trim().is_empty())
@@ -1030,7 +1433,9 @@ async fn compose(
         .map(|a| OutboundAttachment {
             filename: a.filename,
             content: a.content,
-            content_type: a.content_type.unwrap_or_else(|| "application/octet-stream".into()),
+            content_type: a
+                .content_type
+                .unwrap_or_else(|| "application/octet-stream".into()),
             disposition: "attachment".into(),
         })
         .collect();
@@ -1078,7 +1483,9 @@ async fn compose(
             .bind(&now)
             .execute(&state.db)
             .await?;
-            Ok(Json(json!({ "ok": true, "id": id, "threadId": thread_id, "personId": person_id })))
+            Ok(Json(
+                json!({ "ok": true, "id": id, "threadId": thread_id, "personId": person_id }),
+            ))
         }
         Err(err) => {
             sqlx::query(
@@ -1099,7 +1506,9 @@ async fn compose(
             .bind(&now)
             .execute(&state.db)
             .await?;
-            Ok(Json(json!({ "ok": false, "id": id, "threadId": thread_id, "personId": person_id, "error": err.message })))
+            Ok(Json(
+                json!({ "ok": false, "id": id, "threadId": thread_id, "personId": person_id, "error": err.message }),
+            ))
         }
     }
 }
@@ -1108,8 +1517,14 @@ async fn compose(
 
 fn inbox_templates_routes() -> Router<SharedState> {
     Router::new()
-        .route("/inbox/templates", get(list_inbox_templates).post(create_inbox_template))
-        .route("/inbox/templates/{id}", put(update_inbox_template).delete(delete_inbox_template))
+        .route(
+            "/inbox/templates",
+            get(list_inbox_templates).post(create_inbox_template),
+        )
+        .route(
+            "/inbox/templates/{id}",
+            put(update_inbox_template).delete(delete_inbox_template),
+        )
 }
 
 async fn list_inbox_templates(
@@ -1201,8 +1616,14 @@ async fn delete_inbox_template(
 
 fn sequences_routes() -> Router<SharedState> {
     Router::new()
-        .route("/inbox/sequences", get(list_sequences).post(create_sequence))
-        .route("/inbox/sequences/{id}", put(update_sequence).delete(delete_sequence))
+        .route(
+            "/inbox/sequences",
+            get(list_sequences).post(create_sequence),
+        )
+        .route(
+            "/inbox/sequences/{id}",
+            put(update_sequence).delete(delete_sequence),
+        )
         .route("/inbox/sequences/{id}/enroll", post(enroll_sequence))
         .route(
             "/inbox/sequences/enrollments/{enrollment_id}",
@@ -1245,7 +1666,9 @@ fn validate_steps(steps: &Value) -> AppResult<()> {
         if step.get("subject").and_then(Value::as_str).is_none()
             && step.get("templateSlug").and_then(Value::as_str).is_none()
         {
-            return Err(AppError::bad_request("each step needs a subject or templateSlug"));
+            return Err(AppError::bad_request(
+                "each step needs a subject or templateSlug",
+            ));
         }
     }
     Ok(())
@@ -1265,14 +1688,16 @@ async fn create_sequence(
     let id = new_id();
     let now = now_iso();
     let steps_json = serde_json::to_string(&steps)?;
-    sqlx::query("INSERT INTO sequences (id, name, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-        .bind(&id)
-        .bind(input.name.trim())
-        .bind(&steps_json)
-        .bind(&now)
-        .bind(&now)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO sequences (id, name, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(input.name.trim())
+    .bind(&steps_json)
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -1285,15 +1710,14 @@ async fn update_sequence(
     user.require_access("inbox")?;
     let steps = input.steps.unwrap_or_else(|| json!([]));
     validate_steps(&steps)?;
-    let result = sqlx::query(
-        "UPDATE sequences SET name = ?, steps = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(input.name.trim())
-    .bind(serde_json::to_string(&steps)?)
-    .bind(now_iso())
-    .bind(&id)
-    .execute(&state.db)
-    .await?;
+    let result =
+        sqlx::query("UPDATE sequences SET name = ?, steps = ?, updated_at = ? WHERE id = ?")
+            .bind(input.name.trim())
+            .bind(serde_json::to_string(&steps)?)
+            .bind(now_iso())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("Sequence not found"));
     }
@@ -1333,10 +1757,11 @@ async fn enroll_sequence(
     Json(input): Json<EnrollInput>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     user.require_access("inbox")?;
-    let sequence: Option<String> = sqlx::query_scalar("SELECT id FROM sequences WHERE id = ? LIMIT 1")
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?;
+    let sequence: Option<String> =
+        sqlx::query_scalar("SELECT id FROM sequences WHERE id = ? LIMIT 1")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
     if sequence.is_none() {
         return Err(AppError::not_found("Sequence not found"));
     }
@@ -1356,7 +1781,10 @@ async fn enroll_sequence(
     .execute(&state.db)
     .await?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "enrollmentId": enrollment_id }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "ok": true, "enrollmentId": enrollment_id })),
+    ))
 }
 
 async fn cancel_enrollment(

@@ -19,12 +19,16 @@ struct StatsQuery {
     range: Option<String>,
 }
 
+fn start_of_day_utc(days_ago: i64) -> String {
+    let day = (chrono::Utc::now() - chrono::Duration::days(days_ago)).date_naive();
+    day.and_hms_opt(0, 0, 0).unwrap().and_utc().to_rfc3339()
+}
+
 fn range_start(range: &str) -> String {
-    let now = chrono::Utc::now();
     match range {
-        "7d" => (now - chrono::Duration::days(6)).to_rfc3339(),
-        "30d" => (now - chrono::Duration::days(29)).to_rfc3339(),
-        _ => now.to_rfc3339(),
+        "7d" => start_of_day_utc(6),
+        "30d" => start_of_day_utc(29),
+        _ => start_of_day_utc(0),
     }
 }
 
@@ -37,7 +41,7 @@ async fn stats(
     user.require_access("api")?;
     let range = query.range.unwrap_or_else(|| "1d".into());
     let from_iso = range_start(&range);
-    let today_iso = chrono::Utc::now().to_rfc3339();
+    let today_iso = start_of_day_utc(0);
     let _ = extra;
 
     let (total_domains, verified_domains): (i64, i64) = sqlx::query_as(
@@ -61,10 +65,20 @@ async fn stats(
         .fetch_one(&state.db)
         .await?;
 
-    let domain_breakdown = sqlx::query_as::<_, (String, i64, i64, i64)>(
+    let (opens, clicks): (i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(CASE WHEN kind = 'open' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'click' THEN 1 ELSE 0 END), 0)
+         FROM email_events WHERE created_at >= ?",
+    )
+    .bind(&from_iso)
+    .fetch_one(&state.db)
+    .await?;
+
+    let domain_breakdown = sqlx::query_as::<_, (String, i64, i64, i64, String)>(
         "SELECT d.name, d.verified,
                 COALESCE(SUM(CASE WHEN el.status = 'sent' AND el.sent_at >= ? THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN el.status = 'failed' AND el.sent_at >= ? THEN 1 ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN el.status = 'failed' AND el.sent_at >= ? THEN 1 ELSE 0 END), 0),
+                d.id
          FROM domains d LEFT JOIN email_logs el ON el.domain_id = d.id
          GROUP BY d.id, d.name, d.verified ORDER BY 3 DESC, d.name ASC",
     )
@@ -84,15 +98,25 @@ async fn stats(
     .fetch_all(&state.db)
     .await?;
 
-    let domain_breakdown: Vec<Value> = domain_breakdown
-        .into_iter()
-        .map(|(name, verified, sent, failed)| json!({
+    let mut domain_breakdown_out: Vec<Value> = Vec::with_capacity(domain_breakdown.len());
+    for (name, verified, sent, failed, domain_id) in domain_breakdown {
+        let (bounces, complaints): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(CASE WHEN s.reason IN ('hard_bounce','soft_bounce') THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN s.reason = 'complaint' THEN 1 ELSE 0 END), 0)
+             FROM suppressions s WHERE s.domain_id = ?",
+        )
+        .bind(&domain_id)
+        .fetch_one(&state.db)
+        .await?;
+        domain_breakdown_out.push(json!({
             "name": name,
             "verified": verified == 1,
             "sent": sent,
             "failed": failed,
-        }))
-        .collect();
+            "bounces": bounces,
+            "complaints": complaints,
+        }));
+    }
 
     let daily: Vec<Value> = daily
         .into_iter()
@@ -109,7 +133,9 @@ async fn stats(
         "sentToday": sent_today,
         "failedToday": failed_today,
         "cfDailyLimit": state.cfg.cf_daily_limit,
-        "domainBreakdown": domain_breakdown,
+        "opens": opens,
+        "clicks": clicks,
+        "domainBreakdown": domain_breakdown_out,
         "daily": daily,
     })))
 }

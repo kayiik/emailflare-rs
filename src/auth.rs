@@ -1,6 +1,6 @@
 use axum::extract::FromRequestParts;
-use axum::http::request::Parts;
 use axum::http::header;
+use axum::http::request::Parts;
 use base64::Engine;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use pbkdf2::pbkdf2_hmac;
@@ -9,7 +9,7 @@ use sha2::Sha256;
 
 use crate::error::{AppError, AppResult};
 use crate::models::SessionUser;
-use crate::state::{SharedState, AppState};
+use crate::state::{AppState, SharedState};
 
 const SESSION_COOKIE: &str = "ef_session";
 const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 7;
@@ -33,6 +33,25 @@ pub fn hash_password(password: &str) -> String {
     format!("$pbkdf2-sha256$v=1${}${}", b64(&salt), b64(&out))
 }
 
+/// Same work factor as `hash_password`, used so an unknown account costs the same
+/// time as a known one without allocating a fresh hash per request.
+pub const DUMMY_PASSWORD_HASH: &str =
+    "$pbkdf2-sha256$v=1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+/// PBKDF2 is CPU-bound (100k iterations); running it on a Tokio worker thread
+/// stalls every other request, so it is pushed onto the blocking pool.
+pub async fn hash_password_async(password: String) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|e| AppError::internal(format!("password hashing failed: {e}")))
+}
+
+pub async fn verify_password_async(password: String, stored: String) -> AppResult<bool> {
+    tokio::task::spawn_blocking(move || verify_password(&password, &stored))
+        .await
+        .map_err(|e| AppError::internal(format!("password verification failed: {e}")))
+}
+
 pub fn verify_password(password: &str, stored: &str) -> bool {
     let parts: Vec<&str> = stored.split('$').collect();
     if parts.len() != 5 || parts[1] != "pbkdf2-sha256" {
@@ -54,14 +73,18 @@ struct Claims {
     sub: String,
     iat: i64,
     exp: i64,
+    /// Bumped by `POST /api/auth/logout-all`; older tokens stop verifying.
+    #[serde(default)]
+    ver: i64,
 }
 
-pub fn sign_session(secret: &str, user_id: &str) -> AppResult<String> {
+pub fn sign_session(secret: &str, user_id: &str, token_version: i64) -> AppResult<String> {
     let now = chrono::Utc::now().timestamp();
     let claims = Claims {
         sub: user_id.to_string(),
         iat: now,
         exp: now + SESSION_TTL_SECS,
+        ver: token_version,
     };
     Ok(encode(
         &Header::new(Algorithm::HS256),
@@ -70,13 +93,18 @@ pub fn sign_session(secret: &str, user_id: &str) -> AppResult<String> {
     )?)
 }
 
-pub fn verify_session(secret: &str, token: &str) -> Option<String> {
+/// Returns the subject and the token version the token was minted with.
+pub fn verify_session(secret: &str, token: &str) -> Option<(String, i64)> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
     validation.leeway = 60;
-    decode::<Claims>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation)
-        .ok()
-        .map(|data| data.claims.sub)
+    decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    )
+    .ok()
+    .map(|data| (data.claims.sub, data.claims.ver))
 }
 
 fn cookie_value(headers: &header::HeaderMap, name: &str) -> Option<String> {
@@ -90,8 +118,13 @@ fn cookie_value(headers: &header::HeaderMap, name: &str) -> Option<String> {
     })
 }
 
-pub fn session_cookie(secret: &str, user_id: &str, secure: bool) -> AppResult<String> {
-    let token = sign_session(secret, user_id)?;
+pub fn session_cookie(
+    secret: &str,
+    user_id: &str,
+    token_version: i64,
+    secure: bool,
+) -> AppResult<String> {
+    let token = sign_session(secret, user_id, token_version)?;
     Ok(format!(
         "{}={}; HttpOnly; Path=/; SameSite=Lax; Max-Age={}{}",
         SESSION_COOKIE,
@@ -102,7 +135,10 @@ pub fn session_cookie(secret: &str, user_id: &str, secure: bool) -> AppResult<St
 }
 
 pub fn clear_session_cookie() -> String {
-    format!("{}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0", SESSION_COOKIE)
+    format!(
+        "{}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0",
+        SESSION_COOKIE
+    )
 }
 
 // ── Current user extractor ────────────────────────────────────────────────────
@@ -114,6 +150,7 @@ pub struct CurrentUser {
     pub email: String,
     pub user_type: String,
     pub access_types: Vec<String>,
+    pub created_at: String,
 }
 
 impl CurrentUser {
@@ -145,19 +182,27 @@ impl CurrentUser {
 impl FromRequestParts<SharedState> for CurrentUser {
     type Rejection = AppError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedState,
+    ) -> Result<Self, Self::Rejection> {
         let token = cookie_value(&parts.headers, SESSION_COOKIE)
             .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
-        let user_id = verify_session(&state.cfg.session_secret, &token)
+        let (user_id, token_version) = verify_session(&state.cfg.session_secret, &token)
             .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
 
         let user = sqlx::query_as::<_, SessionUser>(
-            "SELECT id, name, email, user_type, access_types FROM users WHERE id = ? LIMIT 1",
+            "SELECT id, name, email, user_type, access_types, token_version, created_at \
+             FROM users WHERE id = ? LIMIT 1",
         )
         .bind(&user_id)
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
+
+        if user.token_version != token_version {
+            return Err(AppError::unauthorized("Session expired; sign in again"));
+        }
 
         let access_types = if user.user_type == "admin" {
             vec!["inbox".into(), "api".into(), "tester".into()]
@@ -171,6 +216,7 @@ impl FromRequestParts<SharedState> for CurrentUser {
             email: user.email,
             user_type: user.user_type,
             access_types,
+            created_at: user.created_at,
         })
     }
 }
@@ -194,7 +240,10 @@ impl ApiKeyAuth {
 impl FromRequestParts<SharedState> for ApiKeyAuth {
     type Rejection = AppError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &SharedState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedState,
+    ) -> Result<Self, Self::Rejection> {
         let header_value = parts
             .headers
             .get(header::AUTHORIZATION)
@@ -233,18 +282,31 @@ impl FromRequestParts<SharedState> for ApiKeyAuth {
 
 // ── Login rate limiting ───────────────────────────────────────────────────────
 
-pub fn client_ip(headers: &header::HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().to_string())
-        .or_else(|| {
-            headers
-                .get("cf-connecting-ip")
-                .and_then(|v| v.to_str().ok())
-                .map(|v| v.to_string())
-        })
+pub fn client_ip(
+    headers: &header::HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+    trust_proxy: bool,
+) -> String {
+    if trust_proxy {
+        if let Some(ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            return ip;
+        }
+        if let Some(ip) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            return ip;
+        }
+    }
+    peer.map(|a| a.ip().to_string())
         .unwrap_or_else(|| "unknown".into())
 }
 

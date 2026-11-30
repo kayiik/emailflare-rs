@@ -6,7 +6,7 @@ use crate::threading::{
     parse_thread_token, resolve_thread_id, strip_thread_token, thread_message_id, upsert_person,
     LARGE_BODY_THRESHOLD,
 };
-use crate::util::{is_email, new_id, now_iso};
+use crate::util::{is_email, new_id, now_iso, sanitize_filename};
 
 pub struct InboundOutcome {
     pub kind: &'static str,
@@ -39,7 +39,9 @@ fn first_mailbox(address: Option<&Address>) -> Option<(Option<String>, Option<St
 }
 
 fn looks_like_bounce(message: &Message, text: &str) -> bool {
-    let content_type = header_text(message, "content-type").unwrap_or_default().to_ascii_lowercase();
+    let content_type = header_text(message, "content-type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let subject = message.subject().unwrap_or_default().to_ascii_lowercase();
     content_type.contains("multipart/report")
         || subject.contains("delivery status notification")
@@ -77,7 +79,9 @@ fn extract_recipient(text: &str) -> Option<String> {
             }
         }
     }
-    text.split_whitespace().find(|token| is_email(token)).map(|t| t.to_ascii_lowercase())
+    text.split_whitespace()
+        .find(|token| is_email(token))
+        .map(|t| t.to_ascii_lowercase())
 }
 
 fn classify_bounce(text: &str) -> (&'static str, &'static str) {
@@ -101,12 +105,11 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
         .parse(raw)
         .ok_or_else(|| AppError::bad_request("could not parse message"))?;
 
-    let body_text = message.body_text(0).map(|b| b.to_string()).unwrap_or_default();
-    let combined = format!(
-        "{}\n{}",
-        message.subject().unwrap_or_default(),
-        body_text
-    );
+    let body_text = message
+        .body_text(0)
+        .map(|b| b.to_string())
+        .unwrap_or_default();
+    let combined = format!("{}\n{}", message.subject().unwrap_or_default(), body_text);
 
     if looks_like_complaint(&message, &combined) {
         return handle_complaint(state, &combined).await;
@@ -131,7 +134,8 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
     let thread_token = parse_thread_token(&to_email_raw);
     let base_address = strip_thread_token(&to_email_raw);
 
-    let inbox_row = sqlx::query_as::<_, (String,)>( // (email,)
+    let inbox_row = sqlx::query_as::<_, (String,)>(
+        // (email,)
         "SELECT email FROM inboxes WHERE email = ? LIMIT 1",
     )
     .bind(&base_address)
@@ -139,10 +143,15 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
     .await?;
     let inbox_address = inbox_row.map(|r| r.0).unwrap_or(base_address);
 
-    let person_id = upsert_person(&state.db, &from_email, &inbox_address, from_name.as_deref()).await?;
+    let person_id =
+        upsert_person(&state.db, &from_email, &inbox_address, from_name.as_deref()).await?;
 
     let body_html = message.body_html(0).map(|b| b.to_string());
-    let text = if body_text.is_empty() { None } else { Some(body_text) };
+    let text = if body_text.is_empty() {
+        None
+    } else {
+        Some(body_text)
+    };
 
     let (body_r2_key, stored_html) = if let Some(html) = body_html {
         if html.len() > LARGE_BODY_THRESHOLD {
@@ -228,7 +237,11 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
         for header in &part.headers {
             if let HeaderValue::ContentType(ct) = &header.value {
                 if matches!(header.name, HeaderName::ContentType) {
-                    content_type = ct.c_type.to_string();
+                    // `c_type` alone drops the subtype ("text" instead of "text/plain").
+                    content_type = match ct.c_subtype.as_deref() {
+                        Some(sub) if !sub.is_empty() => format!("{}/{}", ct.c_type, sub),
+                        _ => ct.c_type.to_string(),
+                    };
                 }
                 if let Some(attributes) = &ct.attributes {
                     if let Some((_, value)) = attributes
@@ -243,7 +256,14 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
 
         let dir = format!("{}/attachments/{}", state.cfg.data_dir, email_id);
         std::fs::create_dir_all(&dir)?;
-        let key = format!("attachments/{}/{}_{}", email_id, new_id(), filename);
+        // The stored key is built from a sanitised name so a crafted
+        // `filename="../../x"` cannot escape the data directory.
+        let key = format!(
+            "attachments/{}/{}_{}",
+            email_id,
+            new_id(),
+            sanitize_filename(&filename)
+        );
         std::fs::write(format!("{}/{}", state.cfg.data_dir, key), &contents)?;
 
         sqlx::query(
@@ -286,19 +306,35 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
 async fn handle_bounce(state: &SharedState, text: &str) -> AppResult<InboundOutcome> {
     let Some(recipient) = extract_recipient(text) else {
         tracing::warn!("bounce without recipient; ignoring");
-        return Ok(InboundOutcome { kind: "bounce_ignored", email_id: None, thread_id: None });
+        return Ok(InboundOutcome {
+            kind: "bounce_ignored",
+            email_id: None,
+            thread_id: None,
+        });
     };
     let (reason, _) = classify_bounce(text);
     suppress(state, &recipient, reason, None).await?;
-    Ok(InboundOutcome { kind: "bounce", email_id: None, thread_id: None })
+    Ok(InboundOutcome {
+        kind: "bounce",
+        email_id: None,
+        thread_id: None,
+    })
 }
 
 async fn handle_complaint(state: &SharedState, text: &str) -> AppResult<InboundOutcome> {
     let Some(recipient) = extract_recipient(text) else {
-        return Ok(InboundOutcome { kind: "complaint_ignored", email_id: None, thread_id: None });
+        return Ok(InboundOutcome {
+            kind: "complaint_ignored",
+            email_id: None,
+            thread_id: None,
+        });
     };
     suppress(state, &recipient, "complaint", None).await?;
-    Ok(InboundOutcome { kind: "complaint", email_id: None, thread_id: None })
+    Ok(InboundOutcome {
+        kind: "complaint",
+        email_id: None,
+        thread_id: None,
+    })
 }
 
 pub async fn suppress(

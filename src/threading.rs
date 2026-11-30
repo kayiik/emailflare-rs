@@ -94,8 +94,8 @@ pub async fn resolve_thread_id(
         .bind(&bracketed)
         .fetch_optional(db)
         .await?;
-        if found.is_some() {
-            return Ok(found.unwrap());
+        if let Some(thread) = found {
+            return Ok(thread);
         }
         let found: Option<String> = sqlx::query_scalar(
             "SELECT thread_id FROM sent_inbox_emails WHERE message_id = ? OR message_id = ? LIMIT 1",

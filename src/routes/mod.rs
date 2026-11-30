@@ -12,14 +12,22 @@ pub mod templates;
 
 use std::collections::HashMap;
 
+use axum::http::{header, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tower_http::cors::{Any, CorsLayer};
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::state::SharedState;
+
+/// The dashboard built by `ui/` (Vite) and compiled into the binary.
+#[derive(rust_embed::RustEmbed)]
+#[folder = "ui/dist/"]
+struct EmbeddedUi;
+
+const INDEX_HTML: &str = "index.html";
 
 pub fn paginate(params: &HashMap<String, String>) -> (i64, i64, i64) {
     let page = params
@@ -45,7 +53,7 @@ pub fn router(state: SharedState) -> Router {
         .nest("/api/auth", setup::auth_routes())
         .nest("/v1", public::routes().fallback(api_not_found))
         .nest("/api", protected_routes().fallback(api_not_found))
-        .fallback_service(static_service())
+        .fallback(serve_ui)
         .layer(TraceLayer::new_for_http())
         .layer(
             CorsLayer::new()
@@ -56,13 +64,94 @@ pub fn router(state: SharedState) -> Router {
         .with_state(state)
 }
 
-fn static_service() -> ServeDir<ServeFile> {
-    let dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "static".into());
-    ServeDir::new(&dir).fallback(ServeFile::new(format!("{}/index.html", dir)))
+fn content_type_for(path: &str) -> &'static str {
+    mime_guess::from_path(path)
+        .first_raw()
+        .unwrap_or("application/octet-stream")
+}
+
+fn bytes_response(body: Vec<u8>, path: &str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type_for(path)),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn html_response(body: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// Rejects `..`, absolute and Windows drive-relative paths before touching the disk.
+pub(crate) fn safe_relative(path: &str) -> Option<&str> {
+    if path.is_empty() {
+        return Some(INDEX_HTML);
+    }
+    if path.starts_with('/') || path.starts_with('\\') || path.contains(':') {
+        return None;
+    }
+    let ok = path
+        .split(['/', '\\'])
+        .all(|part| !part.is_empty() && part != "." && part != "..");
+    ok.then_some(path)
+}
+
+/// Serves the dashboard: `STATIC_DIR` when set, otherwise the embedded `ui/dist` bundle.
+/// Unknown non-asset paths fall back to `index.html` so client-side routes work.
+async fn serve_ui(uri: Uri) -> Response {
+    let raw = uri.path().trim_start_matches('/');
+    let Some(rel) = safe_relative(raw) else {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    };
+    let is_asset = raw.contains('.');
+
+    if let Ok(dir) = std::env::var("STATIC_DIR") {
+        if !dir.is_empty() {
+            let root = std::path::Path::new(&dir);
+            if let Ok(bytes) = tokio::fs::read(root.join(rel)).await {
+                return bytes_response(bytes, rel);
+            }
+            if !is_asset {
+                if let Ok(bytes) = tokio::fs::read(root.join(INDEX_HTML)).await {
+                    return html_response(bytes);
+                }
+            }
+        }
+    }
+
+    if is_asset {
+        if let Some(file) = EmbeddedUi::get(rel) {
+            return bytes_response(file.data.into_owned(), rel);
+        }
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    }
+
+    match EmbeddedUi::get(INDEX_HTML) {
+        Some(file) => html_response(file.data.into_owned()),
+        // Dev checkout that has not run `npm run build` in `ui/` yet.
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Dashboard not built. Run `npm install && npm run build` in ui/.",
+        )
+            .into_response(),
+    }
 }
 
 async fn api_not_found() -> (axum::http::StatusCode, Json<Value>) {
-    (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": "Not found" })))
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Not found" })),
+    )
 }
 
 fn protected_routes() -> Router<SharedState> {

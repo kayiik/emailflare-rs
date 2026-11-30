@@ -118,7 +118,10 @@ pub async fn execute_send(
                 "to": log.to_address,
                 "cfId": log.cf_message_id,
             })];
-            return Ok((StatusCode::OK, json!({ "cached": true, "results": results })));
+            return Ok((
+                StatusCode::OK,
+                json!({ "cached": true, "results": results }),
+            ));
         }
     }
 
@@ -193,7 +196,9 @@ pub async fn execute_send(
             .map(|d| key.authorize_domain(d))
             .unwrap_or(false);
         if !allowed {
-            return Err(AppError::forbidden("API key not authorized for this domain"));
+            return Err(AppError::forbidden(
+                "API key not authorized for this domain",
+            ));
         }
     }
 
@@ -225,24 +230,43 @@ pub async fn execute_send(
                 .unwrap_or_else(|| format!("{}/v1/unsubscribe?token={}", origin, token));
             headers.insert("List-Unsubscribe".into(), format!("<{}>", url));
             if body.list_unsubscribe_post.unwrap_or(false) {
-                headers.insert("List-Unsubscribe-Post".into(), "List-Unsubscribe=One-Click".into());
+                headers.insert(
+                    "List-Unsubscribe-Post".into(),
+                    "List-Unsubscribe=One-Click".into(),
+                );
             }
         }
 
+        // The log row is created up front so tracking events can point at it.
+        let log_id = new_id();
         let mut out_html = html.clone();
         if body.track.unwrap_or(false) {
             if let Some(h) = out_html.clone() {
                 let token = new_id();
-                let id = new_id();
                 sqlx::query(
-                    "INSERT INTO email_events (id, email_log_id, token, kind, url, created_at) VALUES (?, NULL, ?, 'issued', NULL, ?)",
+                    "INSERT INTO email_events (id, email_log_id, token, kind, url, created_at) VALUES (?, ?, ?, 'issued', NULL, ?)",
                 )
-                .bind(id)
+                .bind(new_id())
+                .bind(&log_id)
                 .bind(&token)
                 .bind(now_iso())
                 .execute(&state.db)
                 .await?;
-                out_html = Some(instrument_tracking(&h, origin, &token));
+
+                let (instrumented, targets) = instrument_tracking(&h, origin, &token);
+                for url in targets {
+                    sqlx::query(
+                        "INSERT INTO email_events (id, email_log_id, token, kind, url, created_at) VALUES (?, ?, ?, 'issued_link', ?, ?)",
+                    )
+                    .bind(new_id())
+                    .bind(&log_id)
+                    .bind(&token)
+                    .bind(&url)
+                    .bind(now_iso())
+                    .execute(&state.db)
+                    .await?;
+                }
+                out_html = Some(instrumented);
             }
         }
 
@@ -259,14 +283,15 @@ pub async fn execute_send(
         };
 
         let delivery = if key.is_test {
-            Ok(mailer::Delivery { id: format!("test-{}", new_id()) })
+            Ok(mailer::Delivery {
+                id: format!("test-{}", new_id()),
+            })
         } else {
             mailer::deliver(state, &msg).await
         };
 
         match delivery {
             Ok(delivery) => {
-                let log_id = new_id();
                 sqlx::query(
                     "INSERT INTO email_logs (id, to_address, from_address, subject, status, cf_message_id, domain_id, template_id, api_key_id, idempotency_key, error, is_test, html_body, text_body, sent_at) VALUES (?, ?, ?, ?, 'sent', ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
                 )
@@ -324,44 +349,66 @@ pub async fn execute_send(
     }
 
     if success_count > 0 {
-        sqlx::query("UPDATE api_keys SET last_used_at = ?, send_count = send_count + ? WHERE id = ?")
-            .bind(now_iso())
-            .bind(success_count)
-            .bind(&key.key_id)
-            .execute(&state.db)
-            .await?;
+        sqlx::query(
+            "UPDATE api_keys SET last_used_at = ?, send_count = send_count + ? WHERE id = ?",
+        )
+        .bind(now_iso())
+        .bind(success_count)
+        .bind(&key.key_id)
+        .execute(&state.db)
+        .await?;
     }
 
     let all_failed = results
         .iter()
         .all(|r| r.get("error").and_then(Value::as_str).is_some());
-    let status = if all_failed { StatusCode::BAD_GATEWAY } else { StatusCode::OK };
+    let status = if all_failed {
+        StatusCode::BAD_GATEWAY
+    } else {
+        StatusCode::OK
+    };
     Ok((status, json!({ "results": results })))
 }
 
-/// Resolve the domain row for a sender address (exact or parent domain).
+/// Resolve the domain row for a sender address. The longest matching registered
+/// domain wins, so `hello@mail.example.com` prefers `mail.example.com` over
+/// `example.com`, and a subdomain of a registered domain still resolves.
 pub async fn resolve_domain_id(db: &SqlitePool, from_address: &str) -> AppResult<Option<String>> {
-    let domain = from_address.split('@').nth(1).unwrap_or("").to_ascii_lowercase();
+    let domain = from_address
+        .split('@')
+        .nth(1)
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if domain.is_empty() {
         return Ok(None);
     }
-    Ok(sqlx::query_scalar::<_, String>(
-        "SELECT id FROM domains WHERE name = ? OR name LIKE ? LIMIT 1",
-    )
-    .bind(&domain)
-    .bind(format!(".{}", domain))
-    .fetch_optional(db)
-    .await?)
+    let candidates: Vec<(String, String)> = sqlx::query_as("SELECT id, name FROM domains")
+        .fetch_all(db)
+        .await?;
+    let mut best: Option<(usize, String)> = None;
+    for (id, name) in candidates {
+        let name = name.to_ascii_lowercase();
+        let matches = domain == name || domain.ends_with(&format!(".{}", name));
+        if matches
+            && best
+                .as_ref()
+                .map(|(len, _)| name.len() > *len)
+                .unwrap_or(true)
+        {
+            best = Some((name.len(), id));
+        }
+    }
+    Ok(best.map(|(_, id)| id))
 }
 
 /// Return the suppression reason for an address, if any.
 pub async fn check_suppressed(db: &SqlitePool, email: &str) -> AppResult<Option<String>> {
-    Ok(sqlx::query_scalar::<_, String>(
-        "SELECT reason FROM suppressions WHERE email = ? LIMIT 1",
+    Ok(
+        sqlx::query_scalar::<_, String>("SELECT reason FROM suppressions WHERE email = ? LIMIT 1")
+            .bind(email.to_ascii_lowercase())
+            .fetch_optional(db)
+            .await?,
     )
-    .bind(email.to_ascii_lowercase())
-    .fetch_optional(db)
-    .await?)
 }
 
 /// Rebuild an ApiKeyAuth from a stored row (used by the scheduled-send worker).
@@ -408,8 +455,13 @@ pub async fn deliver_scheduled(state: &SharedState, id: &str) -> AppResult<()> {
         let body: SendInput = serde_json::from_str(&payload)
             .map_err(|e| AppError::bad_request(format!("invalid scheduled payload: {}", e)))?;
         let origin = state.cfg.public_url.clone();
-        let (status, _) = execute_send(state, &key, &body, idempotency_key.as_deref(), &origin).await?;
-        let new_status = if status == StatusCode::ACCEPTED { "pending" } else { "sent" };
+        let (status, _) =
+            execute_send(state, &key, &body, idempotency_key.as_deref(), &origin).await?;
+        let new_status = if status == StatusCode::ACCEPTED {
+            "pending"
+        } else {
+            "sent"
+        };
         sqlx::query("UPDATE scheduled_sends SET status = ? WHERE id = ?")
             .bind(new_status)
             .bind(id)

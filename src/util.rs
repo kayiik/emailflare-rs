@@ -34,7 +34,6 @@ pub fn random_hex(bytes: usize) -> String {
     hex::encode(buf)
 }
 
-
 pub fn json_string_array(raw: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
 }
@@ -52,14 +51,14 @@ pub fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
     out
 }
-
-
 
 /// Basic RFC-ish email validation: exactly one @, non-empty local/domain, dot in domain.
 pub fn is_email(input: &str) -> bool {
@@ -85,10 +84,8 @@ pub fn normalize_subject(subject: &str) -> String {
             Some(rest.len())
         } else if let Some(rest) = lower.strip_prefix("fwd:") {
             Some(rest.len())
-        } else if let Some(rest) = lower.strip_prefix("fw:") {
-            Some(rest.len())
         } else {
-            None
+            lower.strip_prefix("fw:").map(|rest| rest.len())
         };
         match trimmed {
             Some(n) => {
@@ -98,11 +95,44 @@ pub fn normalize_subject(subject: &str) -> String {
             None => break,
         }
     }
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
 }
 
 pub fn clean_message_id(raw: &str) -> String {
-    raw.trim().trim_start_matches('<').trim_end_matches('>').to_string()
+    raw.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .to_string()
+}
+
+/// Reduce an untrusted attachment name to something safe to append to a path:
+/// no separators, no drive colons, no leading dots, length-capped.
+pub fn sanitize_filename(name: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .trim_matches('.');
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches(|c| c == '.' || c == ' ').to_string();
+    if cleaned.is_empty() {
+        "attachment".to_string()
+    } else {
+        cleaned.chars().take(120).collect()
+    }
 }
 
 pub fn parse_reference_ids(raw: &str) -> Vec<String> {
