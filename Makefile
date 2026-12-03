@@ -1,19 +1,36 @@
-.PHONY: build run e2e e2e-browser clean
+.PHONY: build run ui check-port e2e e2e-browser clean
 
-build:
+# The dashboard is embedded at compile time, so build it before cargo.
+ui:
+	cd ui && npm ci && npm run build
+
+build: ui
 	cargo build
 
 run:
 	cargo run
 
-# Self-contained: build, start on a throwaway database and port, wait for
-# /health, run the suite, always stop the server, and pass on the suite's
-# exit status. Override E2E_SUITE or PYTHON to run a copy or a venv.
+# Self-contained: build the dashboard and binary, start on a throwaway database
+# and port, wait for /health, run the suite, always stop the server, and pass on
+# the suite's exit status. Refuses to run if E2E_PORT is already in use.
+# Override E2E_SUITE, E2E_PORT, or PYTHON to run a copy, another port, or a venv.
 E2E_PORT ?= 8788
 E2E_SUITE ?= tests/e2e.py
 PYTHON ?= python3
 
-e2e: build
+# Refuse to run while another server owns the port.
+check-port:
+	@if command -v ss >/dev/null 2>&1; then \
+		busy=$$(ss -H -ltn "sport = :$(E2E_PORT)" 2>/dev/null || true); \
+	else \
+		busy=$$($(PYTHON) -c 'import socket,sys; s=socket.socket(); sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' "$(E2E_PORT)" 2>/dev/null && echo busy); \
+	fi; \
+	if [ -n "$$busy" ]; then \
+		echo "e2e: port $(E2E_PORT) is already in use; refusing to test a server this target did not start" >&2; \
+		exit 1; \
+	fi
+
+e2e: check-port build
 	@set -eu; \
 	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/emailflare-e2e.XXXXXX"); \
 	pid=; \
