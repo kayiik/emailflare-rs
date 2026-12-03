@@ -71,3 +71,89 @@ jobs:
         with:
           name: server-log
           path: /tmp/emailflare.log
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      BIND: 127.0.0.1:8791
+      PUBLIC_URL: http://127.0.0.1:8791
+      DATABASE_URL: sqlite://data-browser/emailflare.db?mode=rwc
+      DATA_DIR: ./data-browser
+      SESSION_SECRET: ci-session-secret-not-for-production
+      MAIL_DRIVER: log
+      AUTO_VERIFY_DOMAINS: "1"
+      E2E_BASE: http://127.0.0.1:8791
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build dashboard
+        run: cd ui && npm ci && npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Cache browser test dependencies
+        id: browser-cache
+        uses: actions/cache@v4
+        with:
+          path: tests/browser/node_modules
+          key: browser-node-modules-${{ hashFiles('tests/browser/package-lock.json') }}
+
+      - name: Install browser test dependencies
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: cd tests/browser && npm ci
+
+      - name: Locate Chrome
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$chrome" ]; then
+            echo "Chrome not found on the runner (looked for google-chrome / google-chrome-stable)" >&2
+            exit 1
+          fi
+          "$chrome" --version
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+
+      - name: Start server
+        run: |
+          rm -rf data-browser
+          mkdir -p data-browser
+          ./target/debug/emailflare > /tmp/emailflare-browser.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS "$E2E_BASE/health" > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not start"
+          cat /tmp/emailflare-browser.log
+          exit 1
+
+      - name: Run browser suite
+        run: make e2e-browser
+
+      - name: Upload screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-screenshots
+          path: tests/browser/screenshots-ui
+
+      - name: Upload browser server log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-server-log
+          path: /tmp/emailflare-browser.log
