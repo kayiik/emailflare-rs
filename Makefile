@@ -77,9 +77,18 @@ e2e: check-port build
 	}; \
 	BASE_URL="http://127.0.0.1:$(E2E_PORT)" E2E_DB="$$tmp/emailflare.db" $(PYTHON) $(E2E_SUITE)
 
-# Requires Chrome at /usr/bin/google-chrome and `npm install` in tests/browser.
+# Requires Chrome and `npm install` in tests/browser. The suite is ui.js.
 e2e-browser:
-	cd tests/browser && node test.js
+	@chrome="$${CHROME_PATH:-/usr/bin/google-chrome}"; \
+	if [ ! -d tests/browser/node_modules ]; then \
+		echo "e2e-browser: tests/browser/node_modules is missing; run 'npm install' in tests/browser" >&2; \
+		exit 2; \
+	fi; \
+	if [ ! -x "$$chrome" ]; then \
+		echo "e2e-browser: Chrome not found at $$chrome; install Chrome or set CHROME_PATH" >&2; \
+		exit 3; \
+	fi; \
+	cd tests/browser && CHROME_PATH="$$chrome" node ui.js
 
 clean:
 	cargo clean
