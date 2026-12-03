@@ -20,9 +20,25 @@ cd ui && npm ci && npm run build && cd ..
 
 cargo build --locked            # exactly what CI runs
 cargo clippy --all-targets --locked -- -D warnings   # CI gate
-cargo run                       # serves http://127.0.0.1:8788
+
+# 2. environment CI uses. AUTO_VERIFY_DOMAINS=1 is required for 161/161:
+# without it the two live-DNS checks fail and the suite is 159/161.
+export BIND=127.0.0.1:8788 \
+  PUBLIC_URL=http://127.0.0.1:8788 \
+  DATABASE_URL='sqlite://data/emailflare.db?mode=rwc' \
+  DATA_DIR=./data \
+  SESSION_SECRET="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" \
+  MAIL_DRIVER=log \
+  AUTO_VERIFY_DOMAINS=1
+
 rm -rf data                     # fresh DB; /api/setup succeeds only once
-python3 tests/e2e.py            # 161 black-box checks, needs a running server
+cargo run                       # terminal 1: serves http://127.0.0.1:8788
+```
+
+```sh
+# terminal 2: Python test clients. Repo CI uses `pip install requests websockets`;
+# this box has no pip, so uv supplies them without touching the system.
+uv run --with requests --with websockets python3 tests/e2e.py   # 161 black-box checks
 ```
 
 `build.rs` creates an empty `ui/dist` when it is missing, so a cold clone still
@@ -37,10 +53,8 @@ cd tests/browser && npm install
 E2E_BASE=http://127.0.0.1:8788 node ui.js   # screenshots-ui/
 ```
 
-Environment CI sets for a run:
-`BIND=127.0.0.1:8788`, `PUBLIC_URL=http://127.0.0.1:8788`,
-`DATABASE_URL=sqlite://data/emailflare.db?mode=rwc`, `DATA_DIR=./data`,
-`SESSION_SECRET=...`, `MAIL_DRIVER=log`, `AUTO_VERIFY_DOMAINS=1`.
+CI sets the same environment values as the export block above. Plain
+`python3 tests/e2e.py` works once `requests` and `websockets` are installed.
 
 ## Definition of done
 - dashboard built: `cd ui && npm ci && npm run build`
@@ -48,7 +62,8 @@ Environment CI sets for a run:
 - `cargo clippy --all-targets --locked -- -D warnings` clean
 - server answers `GET /health` with 200
 - `GET /` returns 200 with the dashboard HTML (not 503)
-- `python3 tests/e2e.py` prints `161/161 checks passed, 0 failed`
+- the suite prints `161/161 checks passed, 0 failed` with the environment above;
+  with `AUTO_VERIFY_DOMAINS` unset it is `159/161` (two domain checks fail)
 - diff read by someone other than the author
 - this file still true
 
