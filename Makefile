@@ -6,9 +6,59 @@ build:
 run:
 	cargo run
 
-# Requires a running server and a fresh database. See docs/TESTING.md.
-e2e:
-	python3 tests/e2e.py
+# Self-contained: build, start on a throwaway database and port, wait for
+# /health, run the suite, always stop the server, and pass on the suite's
+# exit status. Override E2E_SUITE or PYTHON to run a copy or a venv.
+E2E_PORT ?= 8788
+E2E_SUITE ?= tests/e2e.py
+PYTHON ?= python3
+
+e2e: build
+	@set -eu; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/emailflare-e2e.XXXXXX"); \
+	pid=; \
+	cleanup() { \
+		if [ -n "$$pid" ]; then \
+			kill "$$pid" 2>/dev/null || true; \
+			wait "$$pid" 2>/dev/null || true; \
+		fi; \
+		rm -rf "$$tmp"; \
+	}; \
+	trap cleanup EXIT; \
+	trap 'exit 130' INT TERM; \
+	export BIND=127.0.0.1:$(E2E_PORT) \
+		PUBLIC_URL=http://127.0.0.1:$(E2E_PORT) \
+		DATABASE_URL="sqlite://$$tmp/emailflare.db?mode=rwc" \
+		DATA_DIR="$$tmp" \
+		SESSION_SECRET="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" \
+		MAIL_DRIVER=log \
+		AUTO_VERIFY_DOMAINS=1; \
+	./target/debug/emailflare >"$$tmp/server.log" 2>&1 & \
+	pid=$$!; \
+	i=0; \
+	while [ $$i -lt 300 ]; do \
+		if ! kill -0 "$$pid" 2>/dev/null; then \
+			echo "server exited before /health became ready" >&2; \
+			cat "$$tmp/server.log" >&2; \
+			exit 1; \
+		fi; \
+		if curl -fsS "http://127.0.0.1:$(E2E_PORT)/health" >/dev/null 2>&1; then \
+			break; \
+		fi; \
+		i=$$((i + 1)); \
+		sleep 0.1; \
+	done; \
+	if ! kill -0 "$$pid" 2>/dev/null; then \
+		echo "server exited before /health became ready" >&2; \
+		cat "$$tmp/server.log" >&2; \
+		exit 1; \
+	fi; \
+	curl -fsS "http://127.0.0.1:$(E2E_PORT)/health" >/dev/null || { \
+		echo "server did not become healthy at http://127.0.0.1:$(E2E_PORT)/health" >&2; \
+		cat "$$tmp/server.log" >&2; \
+		exit 1; \
+	}; \
+	E2E_BASE="http://127.0.0.1:$(E2E_PORT)" E2E_DB="$$tmp/emailflare.db" $(PYTHON) $(E2E_SUITE)
 
 # Requires Chrome at /usr/bin/google-chrome and `npm install` in tests/browser.
 e2e-browser:
