@@ -5,17 +5,36 @@ Private repo `kayiik/emailflare-rs`. Upstream TypeScript app: `0xdps/emailflare`
 
 ## Stack
 - Rust 2021 / cargo, axum 0.8, tokio, sqlx + SQLite
+- dashboard: `ui/` is the React + Vite app; `npm run build` writes `ui/dist`,
+  which `rust-embed` compiles into the binary (see `build.rs`)
 - data: one file, `./data/emailflare.db`
-- tests: Python 3.12 clients (`requests`, `websockets`); browser suite needs Chrome
+- tests: Python 3.12 clients (`requests`, `websockets`); browser suite
+  `tests/browser/ui.js` needs Chrome
 
 ## Commands
-Taken from `Makefile`, `.github/workflows/ci.yml`, `docs/TESTING.md`.
+Taken from `Makefile`, `.github/workflows/ci.yml`, `docs/TESTING.md`, `README.md`.
 
 ```sh
+# 1. build the dashboard first — cargo embeds whatever is in ui/dist
+cd ui && npm ci && npm run build && cd ..
+
 cargo build --locked            # exactly what CI runs
+cargo clippy --all-targets --locked -- -D warnings   # CI gate
 cargo run                       # serves http://127.0.0.1:8788
 rm -rf data                     # fresh DB; /api/setup succeeds only once
-python3 tests/e2e.py            # 152 black-box checks, needs a running server
+python3 tests/e2e.py            # 161 black-box checks, needs a running server
+```
+
+`build.rs` creates an empty `ui/dist` when it is missing, so a cold clone still
+compiles. The binary then has no `index.html`: `/` returns **503
+"Dashboard not built"** until `npm ci && npm run build` runs in `ui/` and the
+binary is rebuilt. `ui/dist` is gitignored; it is not in the checkout.
+
+Browser suite (needs Chrome at `/usr/bin/google-chrome`):
+
+```sh
+cd tests/browser && npm install
+E2E_BASE=http://127.0.0.1:8788 node ui.js   # screenshots-ui/
 ```
 
 Environment CI sets for a run:
@@ -24,17 +43,23 @@ Environment CI sets for a run:
 `SESSION_SECRET=...`, `MAIL_DRIVER=log`, `AUTO_VERIFY_DOMAINS=1`.
 
 ## Definition of done
+- dashboard built: `cd ui && npm ci && npm run build`
 - `cargo build --locked` clean
+- `cargo clippy --all-targets --locked -- -D warnings` clean
 - server answers `GET /health` with 200
-- `python3 tests/e2e.py` prints `152/152 checks passed, 0 failed`
+- `GET /` returns 200 with the dashboard HTML (not 503)
+- `python3 tests/e2e.py` prints `161/161 checks passed, 0 failed`
 - diff read by someone other than the author
 - this file still true
 
 ## Traps
+- Build the dashboard before `cargo build` if `/` must work: without `ui/dist`
+  the build is green but `/` is 503. Rebuild after any `ui/` change.
 - `tests/e2e.py` needs a **fresh** database: run `rm -rf data` first.
 - The suite binds port **8799** for its webhook receiver; 8788 and 8799 must be free.
-- Browser suite (`tests/browser`) needs Chrome at `/usr/bin/google-chrome` and
-  `npm install` there. Not available on this box; do not claim it ran.
+- Browser suite (`tests/browser/ui.js`) needs Chrome at `/usr/bin/google-chrome`,
+  `npm install` in `tests/browser`, and `E2E_BASE`; run it against port 8788.
+  Not available on this box; do not claim it ran.
 - Build needs a C compiler: `libsqlite3-sys` compiles SQLite and `ring` compiles
   crypto. On a box with none, portable `zig cc` works as `CC`, plus an explicit
   `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`; no root needed.
