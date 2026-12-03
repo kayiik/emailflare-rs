@@ -75,7 +75,7 @@ e2e: check-port build
 		cat "$$tmp/server.log" >&2; \
 		exit 1; \
 	}; \
-	E2E_BASE="http://127.0.0.1:$(E2E_PORT)" E2E_DB="$$tmp/emailflare.db" $(PYTHON) $(E2E_SUITE)
+	BASE_URL="http://127.0.0.1:$(E2E_PORT)" E2E_DB="$$tmp/emailflare.db" $(PYTHON) $(E2E_SUITE)
 
 # Requires Chrome at /usr/bin/google-chrome and `npm install` in tests/browser.
 e2e-browser:

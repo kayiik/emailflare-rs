@@ -32,7 +32,7 @@ Expected output ends with:
 The script exits non-zero if any check fails and prints the failing name plus a
 truncated response body. Environment overrides:
 
-- `E2E_BASE` — server origin (default `http://127.0.0.1:8788`)
+- `BASE_URL` — server origin (default `http://127.0.0.1:8788`)
 - `E2E_DB` — SQLite file used for direct assertions (default `data/emailflare.db`)
 - `E2E_DATA_DIR` — data directory holding attachment blobs (default: the directory of `E2E_DB`)
 
