@@ -141,6 +141,12 @@ jobs:
           cat /tmp/emailflare-browser.log
           exit 1
 
+      - name: Initialize the fresh database
+        run: |
+          curl -fsS -X POST "$E2E_BASE/api/setup" \
+            -H 'content-type: application/json' \
+            -d '{"name":"Admin","email":"admin@example.com","password":"password123"}'
+
       - name: Run browser suite
         run: make e2e-browser
 
