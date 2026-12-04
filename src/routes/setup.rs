@@ -40,6 +40,7 @@ async fn totp_status(
     State(state): State<SharedState>,
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
+    user.require_session()?;
     let enabled: i64 = sqlx::query_scalar("SELECT totp_enabled FROM users WHERE id = ? LIMIT 1")
         .bind(&user.id)
         .fetch_one(&state.db)
@@ -48,6 +49,7 @@ async fn totp_status(
 }
 
 async fn totp_setup(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    user.require_session()?;
     let enabled: i64 = sqlx::query_scalar("SELECT totp_enabled FROM users WHERE id = ? LIMIT 1")
         .bind(&user.id)
         .fetch_one(&state.db)
@@ -83,6 +85,7 @@ async fn totp_enable(
     user: CurrentUser,
     Json(input): Json<TotpCodeInput>,
 ) -> AppResult<Json<Value>> {
+    user.require_session()?;
     let secret: Option<String> = sqlx::query_scalar(
         "SELECT COALESCE(totp_pending_secret, totp_secret) FROM users WHERE id = ? LIMIT 1",
     )
@@ -139,6 +142,7 @@ async fn totp_disable(
     user: CurrentUser,
     Json(input): Json<TotpCodeInput>,
 ) -> AppResult<Json<Value>> {
+    user.require_session()?;
     let secret: Option<String> =
         sqlx::query_scalar("SELECT totp_secret FROM users WHERE id = ? LIMIT 1")
             .bind(&user.id)
@@ -340,6 +344,12 @@ async fn login(
         return Err(AppError::unauthorized("Invalid email or password"));
     }
 
+    if user.login_disabled == 1 {
+        return Err(AppError::forbidden(
+            "This account cannot sign in; use its API token",
+        ));
+    }
+
     if user.totp_enabled == 1 {
         let code = headers
             .get("x-emailflare-otp")
@@ -389,6 +399,7 @@ async fn logout() -> Response {
 
 /// Invalidates every session ever issued for this account, including this one.
 async fn logout_all(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Response> {
+    user.require_session()?;
     sqlx::query("UPDATE users SET token_version = token_version + 1 WHERE id = ?")
         .bind(&user.id)
         .execute(&state.db)
@@ -433,6 +444,7 @@ async fn change_password(
     user: CurrentUser,
     Json(input): Json<ChangePasswordInput>,
 ) -> AppResult<Json<Value>> {
+    user.require_session()?;
     if input.current_password == input.new_password {
         return Err(AppError::bad_request(
             "New password cannot be the same as your current password.",

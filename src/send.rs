@@ -75,6 +75,24 @@ pub async fn execute_send(
         return Err(AppError::bad_request("from must be a valid email address"));
     }
 
+    // A key bound to a user is that mailbox owner, not a global sender: it may
+    // only send from a mailbox it is a member of, whatever its scope is.
+    if let Some(bound_user) = key.user_id.as_deref() {
+        let allowed: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id \
+             WHERE im.user_id = ? AND i.email = ? LIMIT 1",
+        )
+        .bind(bound_user)
+        .bind(&from)
+        .fetch_optional(&state.db)
+        .await?;
+        if allowed.is_none() {
+            return Err(AppError::forbidden(
+                "This token can only send from its own mailboxes",
+            ));
+        }
+    }
+
     let mut recipients: Vec<String> = body
         .to
         .list()
@@ -436,6 +454,7 @@ pub async fn api_key_from_id(state: &SharedState, key_id: &str) -> AppResult<Opt
         scope: key.scope,
         allowed_domain_ids: allowed,
         is_test: key.key_type == "test",
+        user_id: key.user_id,
     }))
 }
 

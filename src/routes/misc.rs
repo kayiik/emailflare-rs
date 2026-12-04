@@ -287,7 +287,7 @@ async fn delete_push(
 
 fn admin_routes() -> Router<SharedState> {
     Router::new()
-        .route("/admin/users", get(list_users))
+        .route("/admin/users", get(list_users).post(create_user))
         .route(
             "/admin/users/{id}",
             axum::routing::patch(update_user).delete(delete_user),
@@ -376,24 +376,133 @@ async fn update_permissions(
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateUserInput {
+    name: String,
+    email: String,
+    #[serde(rename = "userType", default)]
+    user_type: Option<String>,
+    #[serde(rename = "accessTypes", default)]
+    access_types: Option<Vec<String>>,
+    /// Provisioned accounts (agents) cannot sign in through the browser.
+    #[serde(rename = "loginDisabled", default)]
+    login_disabled: Option<bool>,
+}
+
+/// Creates an account directly, without an invite round trip. Used to provision
+/// an agent that only ever speaks to the API through a bound key.
+async fn create_user(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Json(input): Json<CreateUserInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    user.require_admin()?;
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("name is required"));
+    }
+    let email = input.email.trim().to_ascii_lowercase();
+    if !is_email(&email) {
+        return Err(AppError::bad_request("email must be a valid address"));
+    }
+    let user_type = input.user_type.unwrap_or_else(|| "member".into());
+    if user_type != "admin" && user_type != "member" {
+        return Err(AppError::bad_request(
+            "userType must be 'admin' or 'member'",
+        ));
+    }
+    let access_types = input.access_types.unwrap_or_else(|| vec!["inbox".into()]);
+    if let Some(bad) = access_types
+        .iter()
+        .find(|a| !matches!(a.as_str(), "inbox" | "api" | "tester"))
+    {
+        return Err(AppError::bad_request(format!(
+            "unknown access type: {}",
+            bad
+        )));
+    }
+
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = ? LIMIT 1")
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_some() {
+        return Err(AppError::conflict(
+            "An account with that email already exists",
+        ));
+    }
+
+    let id = new_id();
+    let now = now_iso();
+    let login_disabled = i64::from(input.login_disabled.unwrap_or(true));
+    // A random password nobody ever sees: the account exists for its token.
+    let password_hash = hash_password_async(crate::util::random_hex(32)).await?;
+    let access_json = json!(access_types).to_string();
+
+    let inserted = sqlx::query(
+        "INSERT INTO users (id, name, email, password_hash, user_type, access_types, login_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(&email)
+    .bind(&password_hash)
+    .bind(&user_type)
+    .bind(&access_json)
+    .bind(login_disabled)
+    .bind(&now)
+    .execute(&state.db)
+    .await;
+    if inserted.is_err() {
+        return Err(AppError::conflict(
+            "An account with that email already exists",
+        ));
+    }
+
+    crate::audit::write_audit(
+        &state,
+        Some(&user.id),
+        "user.create",
+        Some("user"),
+        Some(&id),
+        Some(&email),
+    )
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "name": name,
+            "email": email,
+            "user_type": user_type,
+            "access_types": access_types,
+            "login_disabled": login_disabled == 1,
+            "created_at": now,
+        })),
+    ))
+}
+
 async fn list_users(
     State(state): State<SharedState>,
     user: CurrentUser,
 ) -> AppResult<Json<Vec<Value>>> {
     user.require_admin()?;
-    let rows = sqlx::query_as::<_, (String, String, String, String, String, String)>(
-        "SELECT id, name, email, user_type, access_types, created_at FROM users ORDER BY created_at ASC",
+    let rows = sqlx::query_as::<_, (String, String, String, String, String, i64, String)>(
+        "SELECT id, name, email, user_type, access_types, login_disabled, created_at FROM users ORDER BY created_at ASC",
     )
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, name, email, user_type, access_types, created_at)| {
-                json!({
-                    "id": id, "name": name, "email": email, "user_type": user_type,
-                    "access_types": json_string_array(&access_types), "created_at": created_at,
-                })
-            })
+            .map(
+                |(id, name, email, user_type, access_types, login_disabled, created_at)| {
+                    json!({
+                        "id": id, "name": name, "email": email, "user_type": user_type,
+                        "access_types": json_string_array(&access_types), "created_at": created_at,
+                        "login_disabled": login_disabled == 1,
+                    })
+                },
+            )
             .collect(),
     ))
 }
@@ -780,6 +889,9 @@ async fn playground_send(
         allowed_domain_ids: Vec::new(),
         // Playground sends land in the test mailbox, not in real send stats.
         is_test: true,
+        // Not bound to a user: the caller is a session already authorized for
+        // `api` access, and this mirrors the pre-agent behaviour.
+        user_id: None,
     };
     let body = crate::send::SendInput {
         from: input.from,
