@@ -10,7 +10,11 @@ COPY ef-inbound /usr/local/bin/ef-inbound
 COPY entrypoint.sh /entrypoint.sh
 COPY postfix/master.cf.snippet /etc/postfix/master.cf.snippet
 
-RUN chmod 0755 /usr/local/bin/ef-inbound /entrypoint.sh
+# .gitattributes keeps these LF, but a file copied from a Windows share arrives
+# with CRLF and `/entrypoint.sh` then fails to exec at container start.
+RUN sed -i 's/\r$//' /usr/local/bin/ef-inbound /entrypoint.sh \
+      /etc/postfix/master.cf.snippet \
+ && chmod 0755 /usr/local/bin/ef-inbound /entrypoint.sh
 
 EXPOSE 25
 ENTRYPOINT ["/entrypoint.sh"]
