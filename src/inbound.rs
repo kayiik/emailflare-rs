@@ -98,9 +98,34 @@ fn classify_bounce(text: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// Metadata a mail front-end (Cloudflare Worker or SMTP relay) can add on top of
+/// the raw RFC-822 body.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct InboundMeta<'a> {
+    /// SMTP envelope recipient. Preferred over the `To:` header so BCC and
+    /// catch-all delivery still reach the intended inbox.
+    pub envelope_to: Option<&'a str>,
+    /// Spam score computed upstream. Cloudflare's `X-Cf-Spamh-Score` is 0-5.
+    pub spam_score: Option<f64>,
+}
+
+fn envelope_address(value: &str) -> Option<String> {
+    let trimmed = value
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .to_ascii_lowercase();
+    is_email(&trimmed).then_some(trimmed)
+}
+
 /// Handle one raw RFC-822 message (the replacement for the Cloudflare Email
 /// Worker `email()` handler).
-pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOutcome> {
+pub async fn handle_raw(
+    state: &SharedState,
+    raw: &[u8],
+    meta: InboundMeta<'_>,
+) -> AppResult<InboundOutcome> {
     let message = MessageParser::default()
         .parse(raw)
         .ok_or_else(|| AppError::bad_request("could not parse message"))?;
@@ -121,15 +146,33 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
     let (from_name, from_email) = first_mailbox(message.from())
         .map(|(n, e)| (n, e.unwrap_or_default()))
         .unwrap_or((None, String::new()));
-    let (_, to_email) = first_mailbox(message.to())
-        .map(|(n, e)| (n, e.unwrap_or_default()))
-        .unwrap_or((None, String::new()));
 
     if !is_email(&from_email) {
         return Err(AppError::bad_request("message has no valid sender"));
     }
     let from_email = from_email.to_ascii_lowercase();
-    let to_email_raw = to_email.to_ascii_lowercase();
+    // The envelope recipient wins when the front-end supplies it: BCC and
+    // catch-all delivery have a `To:` header that names someone else.
+    let to_email_raw = meta
+        .envelope_to
+        .and_then(envelope_address)
+        .or_else(|| {
+            first_mailbox(message.to())
+                .and_then(|(_, e)| e)
+                .map(|e| e.to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+
+    // Prefer the front-end's explicit score. Fall back to a header the message
+    // already carries (Cloudflare's X-Cf-Spamh-Score, or Rspamd/SpamAssassin
+    // through a self-hosted relay), so the SMTP path needs no parsing.
+    let spam_score = meta.spam_score.or_else(|| {
+        ["x-cf-spamh-score", "x-spam-score", "x-spamd-score"]
+            .iter()
+            .find_map(|name| header_text(&message, name))
+            .and_then(|raw| raw.split_whitespace().next()?.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    });
 
     let thread_token = parse_thread_token(&to_email_raw);
     let base_address = strip_thread_token(&to_email_raw);
@@ -141,7 +184,11 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
     .bind(&base_address)
     .fetch_optional(&state.db)
     .await?;
-    let inbox_address = inbox_row.map(|r| r.0).unwrap_or(base_address);
+    // Reject unknown recipients instead of storing mail nobody can see. This is
+    // also what lets a relay bounce at SMTP time (4xx -> permanent failure).
+    let Some((inbox_address,)) = inbox_row else {
+        return Err(AppError::not_found("recipient has no matching inbox"));
+    };
 
     let person_id =
         upsert_person(&state.db, &from_email, &inbox_address, from_name.as_deref()).await?;
@@ -188,8 +235,8 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
     sqlx::query(
         r#"INSERT INTO inbox_emails
        (id, person_id, thread_id, inbox_address, subject, body_html, body_text, body_r2_key,
-        message_id, in_reply_to, "references", spf, dkim, dmarc, is_read, received_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        message_id, in_reply_to, "references", spf, dkim, dmarc, spam_score, is_read, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT (message_id) DO NOTHING"#,
     )
     .bind(&email_id)
@@ -206,6 +253,7 @@ pub async fn handle_raw(state: &SharedState, raw: &[u8]) -> AppResult<InboundOut
     .bind(header_text(&message, "authentication-results-spf"))
     .bind(header_text(&message, "authentication-results-dkim"))
     .bind(header_text(&message, "authentication-results-dmarc"))
+    .bind(spam_score)
     .bind(&now)
     .execute(&state.db)
     .await?;

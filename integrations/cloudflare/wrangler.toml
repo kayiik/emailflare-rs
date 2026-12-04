@@ -1,0 +1,12 @@
+name = "emailflare-inbound"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# `EMAILFLARE_INBOUND_URL` is not a secret; replace the placeholder.
+# `EMAILFLARE_INBOUND_SECRET` must be set with `wrangler secret put`, never here.
+[vars]
+EMAILFLARE_INBOUND_URL = "https://mail.example.com/api/inbound"
+SPAM_REJECT_SCORE = "5"
+
+[observability]
+enabled = true

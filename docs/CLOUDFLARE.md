@@ -70,43 +70,30 @@ error message in the `502`/`400` response and is recorded in `email_logs` as
 
 ## 3. Inbound mail
 
-Cloudflare Email Routing can invoke an Email Worker for each message. The worker
-posts the raw RFC-822 body to this app.
+Email Routing cannot POST to an HTTP endpoint directly: a routing rule targets
+either a verified mailbox or an Email Worker. The Worker adapter in
+[`integrations/cloudflare`](../integrations/cloudflare/README.md) is that
+target. It forwards the raw RFC-822 body, sends the SMTP envelope recipient as
+`x-emailflare-rcpt`, and rejects at a spam threshold.
 
-Set a shared secret:
+Set a shared secret on the app:
 
 ```dotenv
 INBOUND_SECRET=<long random string>
 ```
 
-Deploy a worker like:
+Deploy the adapter with `EMAILFLARE_INBOUND_URL` and
+`EMAILFLARE_INBOUND_SECRET`, then point one **catch-all** rule at it. A
+catch-all must be defined on the zone apex, but it also receives mail for every
+subdomain in the zone that has no literal rule — so `agent1@mail.example.com`
+needs no per-address rule.
 
-```js
-export default {
-  async email(message, env) {
-    const raw = await new Response(message.raw).arrayBuffer();
-    const response = await fetch(env.EMAILFLARE_INBOUND_URL, {
-      method: "POST",
-      headers: {
-        "content-type": "message/rfc822",
-        "x-emailflare-secret": env.EMAILFLARE_INBOUND_SECRET,
-      },
-      body: raw,
-    });
-    if (!response.ok) {
-      // Rejecting here lets the sending MTA retry / bounce.
-      throw new Error(`EmailFlare inbound failed: ${response.status}`);
-    }
-  },
-};
-```
+Cloudflare injects `X-Cf-Spamh-Score` (0-5) but does not reject for you. The
+adapter rejects at `SPAM_REJECT_SCORE` (default 5) with a real SMTP rejection;
+below it the score is stored on the message as `spam_score`.
 
-Worker variables:
-
-- `EMAILFLARE_INBOUND_URL` — e.g. `https://mail.example.com/api/inbound`
-- `EMAILFLARE_INBOUND_SECRET` — same value as `INBOUND_SECRET`
-
-Create the inbox first so the recipient address exists:
+Create the inbox first so the recipient address exists — mail to an address with
+no inbox is rejected with `404` rather than stored invisibly:
 
 ```bash
 curl -b jar -X POST localhost:8788/api/inbox/inboxes \

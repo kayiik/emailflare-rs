@@ -1,0 +1,16 @@
+services:
+  inbound:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "25:25"
+    environment:
+      EMAILFLARE_INBOUND_URL: https://mail.example.com/api/inbound
+      EMAILFLARE_INBOUND_SECRET: change-me
+      MAIL_DOMAIN: mail.example.com
+      MAIL_HOSTNAME: mail.example.com
+    # Mount your Let's Encrypt certificates to enable STARTTLS. Gmail and most
+    # large senders expect it; without it delivery is opportunistic at best.
+    # volumes:
+    #   - /etc/letsencrypt/live/mail.example.com/fullchain.pem:/etc/ssl/mail/fullchain.pem:ro
+    #   - /etc/letsencrypt/live/mail.example.com/privkey.pem:/etc/ssl/mail/privkey.pem:ro

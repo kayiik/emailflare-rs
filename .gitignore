@@ -11,6 +11,11 @@
 .env
 .env.local
 
+# Inbound adapter artifacts
+integrations/cloudflare/.wrangler/
+integrations/cloudflare/node_modules/
+integrations/cloudflare/.dev.vars
+
 # Test artifacts
 tests/browser/node_modules
 tests/browser/screenshots

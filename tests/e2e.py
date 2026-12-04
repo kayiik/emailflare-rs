@@ -276,8 +276,11 @@ check("inbox member add", admin.post(f"/api/inbox/inboxes/{inbox_id}/members", j
 check("inbox members list", any(m["id"] == admin_id for m in admin.get(f"/api/inbox/inboxes/{inbox_id}/members").json()))
 check("second inbox", admin.post("/api/inbox/inboxes", json={"email": "sales@mail.example.com"}).status_code in (200, 201))
 
-def inbound(raw, content_type="message/rfc822"):
-    return requests.post(BASE + "/api/inbound", data=raw.encode(), headers={"content-type": content_type}, timeout=20)
+def inbound(raw, content_type="message/rfc822", headers=None):
+    merged = {"content-type": content_type}
+    if headers:
+        merged.update(headers)
+    return requests.post(BASE + "/api/inbound", data=raw.encode(), headers=merged, timeout=20)
 
 raw1 = "\r\n".join([
     "From: Alice <alice@example.com>", "To: support@mail.example.com", "Subject: E2E question",
@@ -354,6 +357,60 @@ detail = admin.get(f"/api/inbox/threads/{thread_id}").json()
 check("thread detail shape", isinstance(detail.get("person"), dict) and isinstance(detail.get("thread"), list)
       and detail["person"].get("email") == "alice@example.com", list(detail)[:8])
 check("thread messages carry attachments key", all("attachments" in m for m in detail.get("thread", [])), detail.get("thread", [])[:1])
+check("thread messages carry spam_score key", all("spam_score" in m for m in detail.get("thread", [])), detail.get("thread", [])[:1])
+
+# Envelope recipient: a BCC has a To: header that names someone else.
+bcc = "\r\n".join([
+    "From: Carol <carol@example.com>", "To: undisclosed-recipients:;",
+    "Subject: E2E envelope", "Message-ID: <e2e-envelope@example.com>",
+    "Date: Mon, 01 Jan 2026 12:00:00 +0000", "Content-Type: text/plain; charset=utf-8", "",
+    "Delivered to the envelope recipient.", "",
+])
+r = inbound(bcc, headers={"x-emailflare-rcpt": "sales@mail.example.com"})
+check("inbound accepts envelope recipient", r.status_code == 200, r.text)
+if r.status_code == 200:
+    d = admin.get(f"/api/inbox/threads/{r.json()['threadId']}").json()
+    check("envelope recipient chose the inbox",
+          d["messages"][0]["inbox_address"] == "sales@mail.example.com", d["messages"][0])
+
+# Spam score supplied by the front-end.
+scored = "\r\n".join([
+    "From: Dave <dave@example.com>", "To: support@mail.example.com",
+    "Subject: E2E scored", "Message-ID: <e2e-scored@example.com>",
+    "Date: Mon, 01 Jan 2026 12:30:00 +0000", "Content-Type: text/plain; charset=utf-8", "",
+    "Scored message.", "",
+])
+r = inbound(scored, headers={"x-emailflare-spam-score": "3.5"})
+check("inbound accepts spam score", r.status_code == 200, r.text)
+if r.status_code == 200:
+    d = admin.get(f"/api/inbox/threads/{r.json()['threadId']}").json()
+    check("spam score stored", d["messages"][0]["spam_score"] == 3.5, d["messages"][0].get("spam_score"))
+
+# Without the HTTP header, a score header already on the message is used.
+inline = "\r\n".join([
+    "From: Erin <erin@example.com>", "To: support@mail.example.com",
+    "Subject: E2E inline score", "Message-ID: <e2e-inline-score@example.com>",
+    "X-Cf-Spamh-Score: 2", "Date: Mon, 01 Jan 2026 12:45:00 +0000",
+    "Content-Type: text/plain; charset=utf-8", "", "Inline score.", "",
+])
+r = inbound(inline)
+check("inbound reads message spam header", r.status_code == 200, r.text)
+if r.status_code == 200:
+    d = admin.get(f"/api/inbox/threads/{r.json()['threadId']}").json()
+    check("message spam header stored", d["messages"][0]["spam_score"] == 2.0, d["messages"][0].get("spam_score"))
+
+# A malformed score must not reject the message.
+malformed = "\r\n".join([
+    "From: Frank <frank@example.com>", "To: support@mail.example.com",
+    "Subject: E2E bad score", "Message-ID: <e2e-bad-score@example.com>",
+    "Date: Mon, 01 Jan 2026 13:00:00 +0000", "Content-Type: text/plain; charset=utf-8", "",
+    "Bad score header.", "",
+])
+r = inbound(malformed, headers={"x-emailflare-spam-score": "not-a-number"})
+check("malformed spam score ignored", r.status_code == 200, r.text)
+if r.status_code == 200:
+    d = admin.get(f"/api/inbox/threads/{r.json()['threadId']}").json()
+    check("malformed spam score stored as null", d["messages"][0]["spam_score"] is None, d["messages"][0].get("spam_score"))
 # bounce
 bounce = "\r\n".join([
     "From: Mailer Daemon <mailer-daemon@example.com>", "To: support@mail.example.com",
