@@ -52,6 +52,11 @@ secret.
 Enable STARTTLS by mounting certificates (see `docker-compose.yml`). Without
 them Postfix advertises no TLS and large senders may defer.
 
+If the container exits immediately with `exec /entrypoint.sh: no such file or
+directory`, the scripts were checked out with CRLF line endings. The image
+strips them at build time and `.gitattributes` pins LF, so this only happen if
+you copied the files from a Windows share without the repository metadata.
+
 ## Bare Postfix
 
 1. Install `postfix` and `curl`.

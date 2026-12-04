@@ -1,0 +1,10 @@
+* text=auto
+
+# These run inside a Linux container. A CRLF checkout on Windows makes the
+# shebang unreadable and the container dies with
+# `exec /entrypoint.sh: no such file or directory`.
+*.sh    text eol=lf
+ef-inbound text eol=lf
+*.snippet text eol=lf
+*.example text eol=lf
+*.py    text eol=lf
