@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
-use crate::models::ApiKey;
 use crate::state::SharedState;
 use crate::util::{new_id, now_iso, random_hex, sha256_hex};
 
@@ -17,11 +16,32 @@ pub fn routes() -> Router<SharedState> {
         .route("/{id}", delete(revoke))
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct KeyRow {
+    id: String,
+    name: String,
+    key_prefix: String,
+    scope: String,
+    key_type: String,
+    active: i64,
+    last_used_at: Option<String>,
+    send_count: i64,
+    created_at: String,
+    user_id: Option<String>,
+    user_email: Option<String>,
+}
+
 async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Vec<Value>>> {
     user.require_admin()?;
-    let rows = sqlx::query_as::<_, ApiKey>("SELECT * FROM api_keys ORDER BY created_at DESC")
-        .fetch_all(&state.db)
-        .await?;
+    let rows = sqlx::query_as::<_, KeyRow>(
+        "SELECT k.id, k.name, k.key_prefix, k.scope, k.key_type, k.active, \
+                k.last_used_at, k.send_count, k.created_at, k.user_id, \
+                u.email AS user_email \
+         FROM api_keys k LEFT JOIN users u ON u.id = k.user_id \
+         ORDER BY k.created_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(
         rows.into_iter()
             .map(|r| {
@@ -35,6 +55,8 @@ async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<
                     "last_used_at": r.last_used_at,
                     "send_count": r.send_count,
                     "created_at": r.created_at,
+                    "user_id": r.user_id,
+                    "user_email": r.user_email,
                 })
             })
             .collect(),
@@ -49,6 +71,9 @@ struct CreateKeyInput {
     scope: String,
     #[serde(rename = "domainIds", default)]
     domain_ids: Option<Vec<String>>,
+    /// Bind the key to a user so it can act as that mailbox owner.
+    #[serde(rename = "userId", default)]
+    user_id: Option<String>,
 }
 
 async fn create(
@@ -78,8 +103,19 @@ async fn create(
     let id = new_id();
     let now = now_iso();
 
+    if let Some(bound) = input.user_id.as_deref() {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT id FROM users WHERE id = ? LIMIT 1")
+                .bind(bound)
+                .fetch_optional(&state.db)
+                .await?;
+        if exists.is_none() {
+            return Err(AppError::bad_request("userId does not match a user"));
+        }
+    }
+
     sqlx::query(
-        "INSERT INTO api_keys (id, name, key_hash, key_prefix, scope, key_type, active, last_used_at, send_count, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, 0, ?)",
+        "INSERT INTO api_keys (id, name, key_hash, key_prefix, scope, key_type, active, last_used_at, send_count, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, 0, ?, ?)",
     )
     .bind(&id)
     .bind(input.name.trim())
@@ -88,6 +124,7 @@ async fn create(
     .bind(&input.scope)
     .bind(&input.key_type)
     .bind(&now)
+    .bind(input.user_id.as_deref())
     .execute(&state.db)
     .await?;
 
@@ -125,6 +162,7 @@ async fn create(
             "last_used_at": null,
             "send_count": 0,
             "created_at": now,
+            "user_id": input.user_id,
             "key": raw_key,
         })),
     ))

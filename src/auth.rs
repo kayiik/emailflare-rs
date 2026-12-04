@@ -143,6 +143,15 @@ pub fn clear_session_cookie() -> String {
 
 // ── Current user extractor ────────────────────────────────────────────────────
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthSource {
+    /// Signed in through the browser (`ef_session` cookie).
+    Session,
+    /// An API key bound to a user (`api_keys.user_id`). Carries the key id so
+    /// callers can attribute the request and rate-limit per token.
+    ApiKey(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct CurrentUser {
     pub id: String,
@@ -151,6 +160,7 @@ pub struct CurrentUser {
     pub user_type: String,
     pub access_types: Vec<String>,
     pub created_at: String,
+    pub source: AuthSource,
 }
 
 impl CurrentUser {
@@ -160,6 +170,17 @@ impl CurrentUser {
 
     pub fn has_access(&self, kind: &str) -> bool {
         self.is_admin() || self.access_types.iter().any(|a| a == kind)
+    }
+
+    /// Credential management is cookie-only. An agent token must not be able to
+    /// change the password, reset TOTP, or invalidate the human's sessions.
+    pub fn require_session(&self) -> AppResult<()> {
+        match self.source {
+            AuthSource::Session => Ok(()),
+            AuthSource::ApiKey(_) => Err(AppError::forbidden(
+                "This endpoint requires a browser session; API tokens cannot manage credentials",
+            )),
+        }
     }
 
     pub fn require_admin(&self) -> AppResult<()> {
@@ -177,6 +198,35 @@ impl CurrentUser {
             Err(AppError::forbidden(format!("'{}' access required", kind)))
         }
     }
+
+    fn from_user(user: crate::models::SessionUser, source: AuthSource) -> Self {
+        let access_types = if user.user_type == "admin" {
+            vec!["inbox".into(), "api".into(), "tester".into()]
+        } else {
+            crate::util::json_string_array(&user.access_types)
+        };
+        Self {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            user_type: user.user_type,
+            access_types,
+            created_at: user.created_at,
+            source,
+        }
+    }
+}
+
+const SESSION_USER_COLUMNS: &str =
+    "id, name, email, user_type, access_types, token_version, login_disabled, created_at";
+
+fn bearer_token(headers: &header::HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
 }
 
 impl FromRequestParts<SharedState> for CurrentUser {
@@ -186,38 +236,51 @@ impl FromRequestParts<SharedState> for CurrentUser {
         parts: &mut Parts,
         state: &SharedState,
     ) -> Result<Self, Self::Rejection> {
-        let token = cookie_value(&parts.headers, SESSION_COOKIE)
-            .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
-        let (user_id, token_version) = verify_session(&state.cfg.session_secret, &token)
+        if let Some(token) = cookie_value(&parts.headers, SESSION_COOKIE) {
+            let (user_id, token_version) = verify_session(&state.cfg.session_secret, &token)
+                .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
+            let user = sqlx::query_as::<_, SessionUser>(&format!(
+                "SELECT {SESSION_USER_COLUMNS} FROM users WHERE id = ? LIMIT 1"
+            ))
+            .bind(&user_id)
+            .fetch_optional(&state.db)
+            .await?
             .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
 
-        let user = sqlx::query_as::<_, SessionUser>(
-            "SELECT id, name, email, user_type, access_types, token_version, created_at \
-             FROM users WHERE id = ? LIMIT 1",
-        )
-        .bind(&user_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
-
-        if user.token_version != token_version {
-            return Err(AppError::unauthorized("Session expired; sign in again"));
+            if user.token_version != token_version {
+                return Err(AppError::unauthorized("Session expired; sign in again"));
+            }
+            return Ok(Self::from_user(user, AuthSource::Session));
         }
 
-        let access_types = if user.user_type == "admin" {
-            vec!["inbox".into(), "api".into(), "tester".into()]
-        } else {
-            crate::util::json_string_array(&user.access_types)
-        };
+        let raw =
+            bearer_token(&parts.headers).ok_or_else(|| AppError::unauthorized("Unauthorized"))?;
 
-        Ok(Self {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            user_type: user.user_type,
-            access_types,
-            created_at: user.created_at,
-        })
+        // A send-only key (user_id IS NULL) stays invalid here: 401, unchanged.
+        let key = sqlx::query_as::<_, crate::models::ApiKey>(
+            "SELECT * FROM api_keys WHERE key_hash = ? AND active = 1 LIMIT 1",
+        )
+        .bind(crate::util::sha256_hex(raw))
+        .fetch_optional(&state.db)
+        .await?
+        .filter(|k| k.user_id.is_some())
+        .ok_or_else(|| AppError::unauthorized("Invalid or revoked API key"))?;
+
+        let user = sqlx::query_as::<_, SessionUser>(&format!(
+            "SELECT {SESSION_USER_COLUMNS} FROM users WHERE id = ? LIMIT 1"
+        ))
+        .bind(key.user_id.as_deref().unwrap_or_default())
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::unauthorized("Invalid or revoked API key"))?;
+
+        sqlx::query("UPDATE api_keys SET last_used_at = ? WHERE id = ?")
+            .bind(crate::util::now_iso())
+            .bind(&key.id)
+            .execute(&state.db)
+            .await?;
+
+        Ok(Self::from_user(user, AuthSource::ApiKey(key.id)))
     }
 }
 
@@ -229,6 +292,9 @@ pub struct ApiKeyAuth {
     pub scope: String,
     pub allowed_domain_ids: Vec<String>,
     pub is_test: bool,
+    /// Set when the key is bound to a user; `/v1/send` then restricts `from`
+    /// to that user's mailboxes.
+    pub user_id: Option<String>,
 }
 
 impl ApiKeyAuth {
@@ -276,6 +342,7 @@ impl FromRequestParts<SharedState> for ApiKeyAuth {
             scope: key.scope,
             allowed_domain_ids,
             is_test: key.key_type == "test",
+            user_id: key.user_id,
         })
     }
 }

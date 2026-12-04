@@ -49,6 +49,9 @@ async fn main() -> anyhow::Result<()> {
             if let Err(err) = run_due_sequence_steps(&scheduler_state).await {
                 tracing::warn!(error = %err, "sequence tick failed");
             }
+            if let Err(err) = prune_compose_idempotency(&scheduler_state).await {
+                tracing::warn!(error = %err, "idempotency prune failed");
+            }
         }
     });
 
@@ -69,6 +72,26 @@ async fn main() -> anyhow::Result<()> {
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("shutting down");
+}
+
+/// Drops compose idempotency rows: stale in-flight reservations after 10
+/// minutes (a crashed request must not block its key forever) and finished
+/// replies after 7 days.
+async fn prune_compose_idempotency(state: &SharedState) -> anyhow::Result<()> {
+    let now = chrono::Utc::now();
+    let inflight =
+        (now - chrono::Duration::minutes(10)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let expired =
+        (now - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sqlx::query("DELETE FROM compose_idempotency WHERE status = 0 AND created_at < ?")
+        .bind(&inflight)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM compose_idempotency WHERE status != 0 AND created_at < ?")
+        .bind(&expired)
+        .execute(&state.db)
+        .await?;
+    Ok(())
 }
 
 async fn run_due_sends(state: &SharedState) -> anyhow::Result<()> {

@@ -437,12 +437,27 @@ async fn list_threads(
 ) -> AppResult<Json<Value>> {
     user.require_access("inbox")?;
     let (page, limit, offset) = paginate(&params);
+    // `since` is an exclusive lower bound on thread activity. Timestamps are
+    // millisecond ISO-8601 strings, so they order lexicographically too.
+    let since = match params
+        .get("since")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| AppError::bad_request("since must be an RFC 3339 timestamp"))?;
+            Some(raw.to_string())
+        }
+        None => None,
+    };
     let assigned = assigned_inbox_emails(&state, &user).await?;
 
     if !user.is_admin() && assigned.is_empty() {
-        return Ok(Json(
-            json!({ "data": [], "total": 0, "page": page, "limit": limit, "pages": 0 }),
-        ));
+        return Ok(Json(json!({
+            "data": [], "total": 0, "page": page, "limit": limit, "pages": 0,
+            "cursor": since, "hasMore": false,
+        })));
     }
 
     let view = match params.get("view").map(String::as_str) {
@@ -475,9 +490,10 @@ async fn list_threads(
     if let Some(inbox) = params.get("inbox") {
         if !user.is_admin() && !assigned.iter().any(|a| a == inbox) {
             // Same answer as an empty inbox: do not confirm that the address exists.
-            return Ok(Json(
-                json!({ "data": [], "total": 0, "page": page, "limit": limit, "pages": 0 }),
-            ));
+            return Ok(Json(json!({
+                "data": [], "total": 0, "page": page, "limit": limit, "pages": 0,
+                "cursor": since, "hasMore": false,
+            })));
         }
         conditions.push("m.inbox_address = ?".to_string());
         values.push(inbox.clone());
@@ -500,17 +516,35 @@ async fn list_threads(
     }
 
     let where_clause = format!("WHERE {}", conditions.join(" AND "));
-    let having_clause = if view == "unread" {
-        "HAVING unread_count > 0"
+    let mut having: Vec<&str> = Vec::new();
+    if view == "unread" {
+        having.push("unread_count > 0");
+    }
+    if since.is_some() {
+        // Aggregate, not the alias: the count query groups into its own CTE.
+        having.push("MAX(m.timestamp) > ?");
+    }
+    let having_clause = if having.is_empty() {
+        String::new()
     } else {
-        ""
+        format!("HAVING {}", having.join(" AND "))
     };
+    if let Some(cursor_from) = &since {
+        // Positional: HAVING binds come after every WHERE bind.
+        values.push(cursor_from.clone());
+    }
+
+    // Newest-first for browsing. With `since`, oldest-first so the returned
+    // cursor walks forward through a backlog instead of jumping to the newest
+    // thread and skipping everything behind it.
+    let direction = if since.is_some() { "ASC" } else { "DESC" };
 
     let sql = format!(
-        "{} {} GROUP BY m.thread_id {} ORDER BY last_message_at DESC LIMIT ? OFFSET ?",
+        "{} {} GROUP BY m.thread_id {} ORDER BY last_message_at {} LIMIT ? OFFSET ?",
         thread_list_sql(),
         where_clause,
-        having_clause
+        having_clause,
+        direction
     );
     let mut query = sqlx::query_as::<_, ThreadListRow>(&sql);
     for value in &values {
@@ -520,12 +554,21 @@ async fn list_threads(
 
     let count_sql = thread_count_sql()
         .replace("{where}", &where_clause)
-        .replace("{having}", having_clause);
+        .replace("{having}", &having_clause);
     let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
     for value in &values {
         count_query = count_query.bind(value);
     }
     let total = count_query.fetch_one(&state.db).await?;
+
+    // The cursor is the newest activity in this page (rows are ordered forward
+    // when `since` is set), or the caller's own `since` when nothing is new.
+    let cursor = rows
+        .iter()
+        .map(|r| r.last_message_at.clone())
+        .max()
+        .or_else(|| since.clone());
+    let has_more = offset + (rows.len() as i64) < total;
 
     Ok(Json(json!({
         "data": rows.into_iter().map(thread_json).collect::<Vec<_>>(),
@@ -533,17 +576,34 @@ async fn list_threads(
         "page": page,
         "limit": limit,
         "pages": (total + limit - 1) / limit,
+        "cursor": cursor,
+        "hasMore": has_more,
     })))
 }
 
 async fn thread_counts(
     State(state): State<SharedState>,
     user: CurrentUser,
+    Query(params): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     user.require_access("inbox")?;
+    let since = match params
+        .get("since")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| AppError::bad_request("since must be an RFC 3339 timestamp"))?;
+            Some(raw.to_string())
+        }
+        None => None,
+    };
     let assigned = assigned_inbox_emails(&state, &user).await?;
     if !user.is_admin() && assigned.is_empty() {
-        return Ok(Json(json!({ "unread": 0, "starred": 0, "perInbox": {} })));
+        return Ok(Json(
+            json!({ "unread": 0, "starred": 0, "perInbox": {}, "newSince": 0, "since": since }),
+        ));
     }
 
     let mut sql = String::from(
@@ -583,9 +643,32 @@ async fn thread_counts(
         .map(|(address, n)| (address, json!(n)))
         .collect();
 
-    Ok(Json(
-        json!({ "unread": unread, "starred": starred, "perInbox": per_inbox }),
-    ))
+    // "Did anything arrive after X?" in one small request.
+    let new_since: i64 = match &since {
+        Some(cursor) => {
+            let mut sql = String::from(
+                "SELECT COUNT(DISTINCT thread_id) FROM inbox_emails WHERE received_at > ?",
+            );
+            if !user.is_admin() {
+                let placeholders = assigned.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+                sql.push_str(&format!(" AND inbox_address IN ({})", placeholders));
+            }
+            let mut q = sqlx::query_scalar::<_, i64>(&sql).bind(cursor);
+            for email in &assigned {
+                q = q.bind(email);
+            }
+            q.fetch_one(&state.db).await?
+        }
+        None => 0,
+    };
+
+    Ok(Json(json!({
+        "unread": unread,
+        "starred": starred,
+        "perInbox": per_inbox,
+        "newSince": new_since,
+        "since": since,
+    })))
 }
 
 async fn can_access_thread(
@@ -1359,6 +1442,7 @@ struct ComposeAttachment {
 async fn compose(
     State(state): State<SharedState>,
     user: CurrentUser,
+    headers: header::HeaderMap,
     Json(input): Json<ComposeInput>,
 ) -> AppResult<Json<Value>> {
     user.require_access("inbox")?;
@@ -1384,6 +1468,35 @@ async fn compose(
         if assigned.is_none() {
             return Err(AppError::forbidden(
                 "You are not assigned to this sending mailbox",
+            ));
+        }
+    }
+
+    // Idempotency: a retried reply must not send twice. Reserve the key before
+    // delivery so a concurrent duplicate is refused instead of racing us.
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .filter(|k| !k.is_empty());
+    if let Some(key) = idempotency_key.as_deref() {
+        if let Some(cached) = cached_compose(&state, &user.id, key).await? {
+            return Ok(Json(cached));
+        }
+        let reserved = sqlx::query(
+            "INSERT OR IGNORE INTO compose_idempotency (user_id, key, status, body, created_at) VALUES (?, ?, 0, '', ?)",
+        )
+        .bind(&user.id)
+        .bind(key)
+        .bind(now_iso())
+        .execute(&state.db)
+        .await?;
+        if reserved.rows_affected() == 0 {
+            if let Some(cached) = cached_compose(&state, &user.id, key).await? {
+                return Ok(Json(cached));
+            }
+            return Err(AppError::conflict(
+                "A compose request with this Idempotency-Key is still in progress",
             ));
         }
     }
@@ -1483,9 +1596,10 @@ async fn compose(
             .bind(&now)
             .execute(&state.db)
             .await?;
-            Ok(Json(
-                json!({ "ok": true, "id": id, "threadId": thread_id, "personId": person_id }),
-            ))
+            let response =
+                json!({ "ok": true, "id": id, "threadId": thread_id, "personId": person_id });
+            remember_compose(&state, &user.id, idempotency_key.as_deref(), 200, &response).await?;
+            Ok(Json(response))
         }
         Err(err) => {
             sqlx::query(
@@ -1506,11 +1620,71 @@ async fn compose(
             .bind(&now)
             .execute(&state.db)
             .await?;
+            // A failed delivery releases the key so the agent may retry.
+            forget_compose(&state, &user.id, idempotency_key.as_deref()).await?;
             Ok(Json(
                 json!({ "ok": false, "id": id, "threadId": thread_id, "personId": person_id, "error": err.message }),
             ))
         }
     }
+}
+
+/// Replays a stored compose response for the same `(user, Idempotency-Key)`.
+/// An in-flight reservation is a conflict, not a cache hit.
+async fn cached_compose(state: &SharedState, user_id: &str, key: &str) -> AppResult<Option<Value>> {
+    let row = sqlx::query_as::<_, (i64, String)>(
+        "SELECT status, body FROM compose_idempotency WHERE user_id = ? AND key = ? LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(key)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((status, body)) = row else {
+        return Ok(None);
+    };
+    if status == 0 {
+        return Err(AppError::conflict(
+            "A compose request with this Idempotency-Key is still in progress",
+        ));
+    }
+    let mut value: Value =
+        serde_json::from_str(&body).unwrap_or_else(|_| json!({ "ok": true, "cached": true }));
+    if let Some(object) = value.as_object_mut() {
+        object.insert("cached".to_string(), json!(true));
+    }
+    Ok(Some(value))
+}
+
+async fn remember_compose(
+    state: &SharedState,
+    user_id: &str,
+    key: Option<&str>,
+    status: i64,
+    body: &Value,
+) -> AppResult<()> {
+    if let Some(key) = key {
+        sqlx::query(
+            "UPDATE compose_idempotency SET status = ?, body = ? WHERE user_id = ? AND key = ?",
+        )
+        .bind(status)
+        .bind(body.to_string())
+        .bind(user_id)
+        .bind(key)
+        .execute(&state.db)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn forget_compose(state: &SharedState, user_id: &str, key: Option<&str>) -> AppResult<()> {
+    if let Some(key) = key {
+        sqlx::query("DELETE FROM compose_idempotency WHERE user_id = ? AND key = ?")
+            .bind(user_id)
+            .bind(key)
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(())
 }
 
 // ── Inbox templates ──────────────────────────────────────────────────────────

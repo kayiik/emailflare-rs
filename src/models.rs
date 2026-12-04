@@ -44,6 +44,8 @@ pub struct ApiKey {
     pub last_used_at: Option<String>,
     pub send_count: i64,
     pub created_at: String,
+    /// Set when the key acts as a user (agent tokens). `None` is a send-only key.
+    pub user_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -102,6 +104,8 @@ pub struct User {
     #[allow(dead_code)]
     pub totp_pending_secret: Option<String>,
     pub totp_enabled: i64,
+    /// Provisioned accounts (agents) cannot sign in through the browser.
+    pub login_disabled: i64,
     #[serde(default)]
     pub token_version: i64,
     pub created_at: String,
@@ -115,6 +119,7 @@ pub struct SessionUser {
     pub user_type: String,
     pub access_types: String,
     pub token_version: i64,
+    pub login_disabled: i64,
     pub created_at: String,
 }
 

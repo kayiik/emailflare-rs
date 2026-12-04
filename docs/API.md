@@ -17,6 +17,21 @@ Authorization: Bearer eflive_…     # or eftest_…
 Keys are shown once at creation. A `test` key never delivers mail; the rendered
 message is stored and appears under `/api/test-emails`.
 
+**Agent token auth** — a key created with `"userId"` is *bound* to that user and
+authenticates as them on every route that otherwise needs a session:
+
+```
+Authorization: Bearer eflive_…     # same header, on /api/* too
+```
+
+The bound user is a normal `member` with `access_types: ["inbox"]`, so every
+existing rule applies: it sees only inboxes it is a member of, cannot reach
+admin routes, and cannot send from a mailbox it does not own (on both
+`/api/inbox/compose` and `/v1/send`). Credential routes (`change-password`,
+`totp/*`, `logout-all`) reject tokens with `403`; they need a real session.
+A key with `userId: null` stays a send-only key and is rejected (`401`) on
+session routes.
+
 **Errors** — every failure is JSON:
 
 ```json
@@ -61,7 +76,7 @@ use `camelCase` where noted.
 | GET/POST | `/api/admin/invites` | admin |
 | GET/POST | `/api/invites/{token}` | public |
 | POST | `/api/invites/{token}/accept` | public |
-| GET | `/api/admin/users` | admin |
+| GET/POST | `/api/admin/users` | admin |
 | PATCH/DELETE | `/api/admin/users/{id}` | admin |
 | PATCH | `/api/admin/users/{id}/permissions` | admin |
 | GET/POST | `/api/domains` | admin |
@@ -231,7 +246,14 @@ Backup codes are single-use and stored hashed.
 
 ## Users and invites
 
-- `GET /api/admin/users` → array of `{ id, name, email, user_type, access_types, created_at }`
+- `POST /api/admin/users` provisions an account without an invite round trip.
+  `{ "name", "email", "userType": "member", "accessTypes": ["inbox"],
+  "loginDisabled": true }` → `201` with the user row. The password is a random
+  value that is never returned; with `loginDisabled` (the default) the account
+  cannot sign in through the browser and exists for its API token. `409` if the
+  email exists, `400` for an unknown access type.
+- `GET /api/admin/users` → array of
+  `{ id, name, email, user_type, access_types, login_disabled, created_at }`
 - `PATCH /api/admin/users/{id}` accepts `{ "name", "userType", "accessTypes" }`
 - `PATCH /api/admin/users/{id}/permissions` accepts `{ "accessTypes": ["inbox", "api"] }`
   and updates only the permissions
@@ -286,7 +308,11 @@ Backup codes are single-use and stored hashed.
 latter two pass `domainIds` (array of domain ids). Response includes the raw
 `key` exactly once, plus the key row.
 
-- `GET /api/keys` → key metadata (prefix, scope, type, active, send_count, …)
+`userId` (optional) binds the key to a user: the token then authenticates as
+that user on `/api/*` as well as `/v1/send`. See **Agent token auth** above.
+
+- `GET /api/keys` → key metadata (prefix, scope, type, active, send_count,
+  `user_id`, and the bound account's `user_email`, …)
 - `DELETE /api/keys/{id}` → revokes (sets inactive)
 
 ## Sending
@@ -454,11 +480,30 @@ Suppression reasons include `manual`, `unsubscribed`, `hard_bounce`,
 ### Threads
 
 `GET /api/inbox/threads` supports `view=inbox|unread|starred|archived`,
-`inbox=<address>`, `search=`, `page`, `limit`. Rows include `id`, `subject`,
+`inbox=<address>`, `search=`, `page`, `limit`, and `since`.
+
+`since` is an exclusive lower bound on thread activity (RFC 3339). Only threads
+with `last_message_at > since` are returned, oldest first, so the response's
+`cursor` walks forward through a backlog:
+
+```json
+{ "data": [], "total": 0, "page": 1, "limit": 50, "pages": 0,
+  "cursor": "2026-12-01T09:58:12.114Z", "hasMore": false }
+```
+
+Pass `cursor` back as `since` on the next poll. Without `since` the ordering is
+newest-first and `cursor` is the newest activity in the page. Timestamps are
+millisecond ISO strings; a client that cannot tolerate same-millisecond ties can
+overlap by a second.
+
+Rows include `id`, `subject`,
 `counterparty_email`, `counterparty_name`, `inbox_address`, `latest_snippet`,
 `last_message_at`, `unread_count`, `total_count`, `is_starred`, `is_archived`.
 
-- `GET /api/inbox/threads/counts` → `{ unread, starred, perInbox: { address: n } }`
+- `GET /api/inbox/threads/counts?since=` →
+  `{ unread, starred, perInbox: { address: n }, newSince, since }`. `newSince`
+  is the number of threads with mail received after `since` (`0` when absent),
+  so "did anything arrive?" is one small request.
 - `GET /api/inbox/threads/{id}` →
   `{ person, thread, messages, attachments, total, page, limit, pages }`.
   `thread` and `messages` are the same ordered list (kept for the dashboard);
@@ -503,6 +548,12 @@ probed.
 Returns `{ ok: true, threadId, messageId, id }`. The reply is stored in the
 thread and delivered through the configured mail driver.
 
+Send `Idempotency-Key: <unique value>` to make the call safe to retry. The first
+call sends and stores its response; a replay with the same header returns the
+stored body plus `"cached": true` and does not send again. The key is scoped to
+the calling user. A concurrent duplicate gets `409` while the first is still in
+flight, and a failed delivery releases the key so a retry can proceed.
+
 ### Inbox templates
 
 - `GET /api/inbox/templates`
@@ -530,6 +581,53 @@ tick) sends due steps and advances the enrollment.
 - `PUT/DELETE /api/inbox/sequences/{id}`
 - `POST /api/inbox/sequences/{id}/enroll` `{ "personId", "from", "variables" }`
 - `DELETE /api/inbox/sequences/enrollments/{enrollmentId}` cancels
+
+## Agent access
+
+An agent is a user account with a mailbox and a bound token. Provision it once:
+
+```bash
+# 1. create the account (no invite, no browser login)
+curl -X POST http://127.0.0.1:8788/api/admin/users   -H 'content-type: application/json' -b cookies.txt   -d '{"name":"Support Agent","email":"agent@mail.example.com",
+       "userType":"member","accessTypes":["inbox"],"loginDisabled":true}'
+
+# 2. give it a mailbox and make it a member
+curl -X POST http://127.0.0.1:8788/api/inbox/inboxes   -H 'content-type: application/json' -b cookies.txt   -d '{"email":"agent@mail.example.com","displayName":"Agent"}'
+curl -X POST http://127.0.0.1:8788/api/inbox/inboxes/$INBOX_ID/members   -H 'content-type: application/json' -b cookies.txt   -d '{"userId":"'$AGENT_ID'"}'
+
+# 3. mint the token (returned once)
+curl -X POST http://127.0.0.1:8788/api/keys   -H 'content-type: application/json' -b cookies.txt   -d '{"name":"Agent token","type":"live","scope":"global","userId":"'$AGENT_ID'"}'
+```
+
+Then the agent needs no cookie:
+
+```bash
+TOKEN=eflive_…
+BASE=http://127.0.0.1:8788
+
+# anything new since the last poll?
+curl -s "$BASE/api/inbox/threads?since=$CURSOR&limit=50"   -H "Authorization: Bearer $TOKEN"
+
+# read a thread and its attachments
+curl -s "$BASE/api/inbox/threads/$THREAD" -H "Authorization: Bearer $TOKEN"
+
+# search the mailbox
+curl -s "$BASE/api/inbox/threads?search=invoice&inbox=agent@mail.example.com"   -H "Authorization: Bearer $TOKEN"
+
+# reply, safe to retry
+curl -s -X POST "$BASE/api/inbox/compose"   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json'   -H "Idempotency-Key: reply-$THREAD-1"   -d '{"from":"agent@mail.example.com","to":"alice@example.com",
+       "subject":"Re: Invoice","text":"Attached."}'
+
+# mark read / star / archive
+curl -s -X POST "$BASE/api/inbox/threads/$THREAD/mark-read" -H "Authorization: Bearer $TOKEN"
+curl -s -X PATCH "$BASE/api/inbox/threads/$THREAD/state"   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json'   -d '{"isStarred":true,'"'"'isArchived'"'"':true}'
+```
+
+Revoke with `DELETE /api/keys/{id}`; the token stops working immediately.
+
+The service deliberately does not implement prompts, drafts, approval objects, or
+sender policy. It is a mail account with an HTTP surface; what the agent does
+with a body belongs to the harness.
 
 ## Webhooks
 

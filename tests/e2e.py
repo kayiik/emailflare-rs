@@ -500,6 +500,112 @@ except Exception as exc:  # noqa: BLE001
 check("admin user update", admin.patch(f"/api/admin/users/{member_id}", json={"name": "Member Renamed", "userType": "member"}).status_code == 200)
 check("admin user delete", admin.delete(f"/api/admin/users/{member_id}").status_code == 200)
 
+print("── agent access ───────────────────────────────────────────────────")
+def iso_z(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+r = admin.post("/api/admin/users", json={"name": "Support Agent", "email": "agent@mail.example.com",
+                                        "userType": "member", "accessTypes": ["inbox"], "loginDisabled": True})
+check("admin creates agent user", r.status_code == 201 and r.json()["login_disabled"] is True, r.text)
+agent_id = r.json()["id"]
+# Give the account a known hash: a *correct* password must still be refused.
+_salt = b"e2e-agent-salt!!"
+_dk = hashlib.pbkdf2_hmac("sha256", b"agentpass123", _salt, 100_000, 32)
+_conn = db()
+_conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+              ("$pbkdf2-sha256$v=1${}${}".format(base64.b64encode(_salt).decode(),
+                                                base64.b64encode(_dk).decode()), agent_id))
+_conn.commit()
+_conn.close()
+r = requests.post(BASE + "/api/auth/login", json={"email": "agent@mail.example.com", "password": "agentpass123"})
+check("agent password login blocked", r.status_code == 403, r.text)
+check("duplicate agent email rejected",
+      admin.post("/api/admin/users", json={"name": "Dup", "email": "agent@mail.example.com"}).status_code == 409)
+check("unknown access type rejected",
+      admin.post("/api/admin/users", json={"name": "Bad", "email": "bad@example.com", "accessTypes": ["root"]}).status_code == 400)
+
+r = admin.post("/api/inbox/inboxes", json={"email": "agent@mail.example.com", "displayName": "Agent"})
+check("agent inbox created", r.status_code in (200, 201), r.text)
+agent_inbox_id = r.json().get("id") or scalar("SELECT id FROM inboxes WHERE email=?", ("agent@mail.example.com",))
+check("agent inbox member",
+      admin.post(f"/api/inbox/inboxes/{agent_inbox_id}/members", json={"userId": agent_id}).status_code in (200, 201))
+
+r = admin.post("/api/keys", json={"name": "Agent token", "type": "live", "scope": "global", "userId": agent_id})
+check("bound key created", r.status_code in (200, 201) and r.json().get("user_id") == agent_id, r.text)
+agent_key, agent_key_id = r.json()["key"], r.json()["id"]
+AGENT = {"Authorization": f"Bearer {agent_key}"}
+bound = next((k for k in admin.get("/api/keys").json() if k["id"] == agent_key_id), None)
+check("key list shows binding", bound is not None and bound.get("user_email") == "agent@mail.example.com", bound)
+
+check("agent reads with bearer token", requests.get(BASE + "/api/inbox/threads", headers=AGENT).status_code == 200)
+r = requests.get(BASE + "/api/inbox/threads?inbox=sales@mail.example.com", headers=AGENT)
+check("agent cannot probe another inbox", r.status_code == 200 and r.json()["total"] == 0, r.text[:160])
+check("agent cannot list keys", requests.get(BASE + "/api/keys", headers=AGENT).status_code == 403)
+check("agent cannot create users",
+      requests.post(BASE + "/api/admin/users", headers=AGENT, json={"name": "X", "email": "x@example.com"}).status_code == 403)
+check("agent cannot change password",
+      requests.post(BASE + "/api/auth/change-password", headers=AGENT,
+                    json={"currentPassword": "a", "newPassword": "bbbbbbbb"}).status_code == 403)
+check("agent cannot manage totp", requests.post(BASE + "/api/auth/totp/setup", headers=AGENT).status_code == 403)
+check("send-only key cannot read inbox",
+      requests.get(BASE + "/api/inbox/threads", headers={"Authorization": f"Bearer {live_key}"}).status_code == 401)
+
+agent_raw = "\r\n".join([
+    "From: Dana <dana@example.com>", "To: agent@mail.example.com", "Subject: Agent hello",
+    "Message-ID: <e2e-agent-1@example.com>", "Content-Type: text/plain; charset=utf-8", "", "hello agent", "",
+])
+r = inbound(agent_raw)
+agent_thread = r.json().get("threadId")
+r = requests.get(BASE + "/api/inbox/threads", headers=AGENT)
+check("agent sees its own mail", r.status_code == 200 and any(t["id"] == agent_thread for t in r.json()["data"]), r.text[:160])
+check("thread list returns a cursor", isinstance(r.json().get("cursor"), str), r.json().get("cursor"))
+check("agent cannot read another mailbox thread",
+      requests.get(BASE + f"/api/inbox/threads/{thread_id}", headers=AGENT).status_code in (403, 404))
+
+past = iso_z(datetime.now(timezone.utc) - timedelta(hours=1))
+r = requests.get(BASE + "/api/inbox/threads", headers=AGENT, params={"since": past})
+check("since returns activity after the bound", r.status_code == 200 and r.json()["total"] >= 1, r.text[:160])
+agent_cursor = r.json()["cursor"]
+r = requests.get(BASE + "/api/inbox/threads", headers=AGENT, params={"since": agent_cursor})
+check("cursor excludes everything already seen", r.json()["total"] == 0 and r.json()["cursor"] == agent_cursor, r.text[:160])
+r = requests.get(BASE + "/api/inbox/threads/counts", headers=AGENT, params={"since": agent_cursor})
+check("counts newSince is zero at the cursor", r.json().get("newSince") == 0, r.text[:160])
+r = requests.get(BASE + "/api/inbox/threads/counts", headers=AGENT, params={"since": past})
+check("counts newSince counts new mail", r.json().get("newSince") >= 1, r.text[:160])
+check("bad since rejected",
+      requests.get(BASE + "/api/inbox/threads", headers=AGENT, params={"since": "yesterday"}).status_code == 400)
+
+r = requests.post(BASE + "/api/inbox/compose", headers=AGENT,
+                  json={"from": "agent@mail.example.com", "to": "alice@example.com",
+                        "subject": "Agent reply", "text": "on it"})
+check("agent composes from its mailbox", r.status_code == 200 and r.json().get("ok") is True, r.text[:160])
+r = requests.post(BASE + "/api/inbox/compose", headers=AGENT,
+                  json={"from": "support@mail.example.com", "to": "alice@example.com",
+                        "subject": "Agent spoof", "text": "no"})
+check("agent cannot compose from another mailbox", r.status_code == 403, r.text[:160])
+
+idem_headers = dict(AGENT, **{"Idempotency-Key": "agent-reply-1"})
+idem_body = {"from": "agent@mail.example.com", "to": "alice@example.com",
+             "subject": "Agent idempotent", "text": "once"}
+r1 = requests.post(BASE + "/api/inbox/compose", headers=idem_headers, json=idem_body)
+r2 = requests.post(BASE + "/api/inbox/compose", headers=idem_headers, json=idem_body)
+check("compose replay is cached",
+      r1.status_code == 200 and r2.json().get("cached") is True and r1.json()["id"] == r2.json()["id"], r2.text[:160])
+check("compose sent exactly once",
+      scalar("SELECT COUNT(*) FROM sent_inbox_emails WHERE thread_id=?", (r1.json()["threadId"],)) == 1)
+
+r = requests.post(BASE + "/v1/send", headers=AGENT,
+                  json={"from": "agent@mail.example.com", "to": "buddy@example.com",
+                        "subject": "Agent send", "text": "hi"})
+check("bound key sends from its own mailbox", r.status_code == 200, r.text[:160])
+r = requests.post(BASE + "/v1/send", headers=AGENT,
+                  json={"from": "hello@other.example.com", "to": "buddy@example.com",
+                        "subject": "Agent spoof", "text": "no"})
+check("bound key cannot send from another domain", r.status_code == 403, r.text[:160])
+
+check("revoke bound key", admin.delete(f"/api/keys/{agent_key_id}").status_code == 200)
+check("revoked bound key rejected", requests.get(BASE + "/api/inbox/threads", headers=AGENT).status_code == 401)
+
 print("── totp / password ────────────────────────────────────────────────")
 r = admin.get("/api/auth/totp/status")
 check("totp starts off", r.status_code == 200 and r.json()["enabled"] is False, r.text)
