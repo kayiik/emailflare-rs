@@ -13,13 +13,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import requests
 
-BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8788")
+BASE = os.environ.get("BASE_URL", "http://127.0.0.1:8788")
 WS_BASE = BASE.replace("https://", "wss://").replace("http://", "ws://")
 DB = os.environ.get("E2E_DB", "data/emailflare.db")
 DATA_DIR = os.environ.get("E2E_DATA_DIR", os.path.dirname(os.path.abspath(DB)))
 HOOK_PORT = 8799
 
 results = []
+print(f"base url: {BASE}")
 
 
 def check(name, cond, detail=""):
