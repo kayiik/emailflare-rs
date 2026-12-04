@@ -12,7 +12,7 @@ local equivalent.
 | KV (tokens, rate limits) | SQLite tables + in-process fixed-window limiter |
 | Queues + cron | background scheduler, 15 s tick |
 | Durable Object | `tokio::sync::broadcast` + WebSocket |
-| Email Routing worker | `POST /api/inbound` |
+| Cloudflare Worker or Postfix relay | `POST /api/inbound` |
 
 ## Startup
 
@@ -67,12 +67,16 @@ Partial failure returns `200` with per-recipient errors; total failure returns
 
 `routes/public.rs` → `inbound::handle_raw`:
 
-1. Optional shared-secret check (`X-EmailFlare-Secret`).
+1. Optional shared-secret check (`X-EmailFlare-Secret`), plus optional
+   `X-EmailFlare-Rcpt` (SMTP envelope recipient) and
+   `X-EmailFlare-Spam-Score` from the front-end.
 2. Parse with `mail-parser`; extract subject, bodies, message ids, attachments.
 3. Classify: complaint (ARF) first, then bounce (DSN), otherwise normal mail.
-4. Normal mail: resolve the recipient inbox, find or create the person, thread
-   by `In-Reply-To`/`References`/subject (`threading.rs`), insert
-   `inbox_emails`, store attachments, mark unread, emit `new_email`.
+4. Normal mail: resolve the recipient inbox (envelope recipient first, then the
+   `To:` header), return `404` when no inbox matches, find or create the person,
+   thread by `In-Reply-To`/`References`/subject (`threading.rs`), insert
+   `inbox_emails` with `spam_score`, store attachments, mark unread, emit
+   `new_email`.
 5. Bounce/complaint: suppress the affected address and return a typed outcome.
 
 ### Inbox replies — `POST /api/inbox/compose`

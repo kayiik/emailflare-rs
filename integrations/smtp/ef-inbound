@@ -1,0 +1,43 @@
+#!/bin/sh
+# Postfix pipe transport: raw message on stdin -> EmailFlare POST /api/inbound.
+#
+# Exit codes are Postfix's language:
+#   0    delivered
+#   67   permanent failure (unknown inbox, bad secret) -> bounce
+#   75   temporary failure (network, 5xx)              -> retry
+#
+# Config comes from the environment, or from /etc/emailflare/inbound.env when
+# Postfix does not pass one through (the Docker image writes that file).
+set -eu
+
+if [ -r /etc/emailflare/inbound.env ]; then
+  # shellcheck disable=SC1091
+  . /etc/emailflare/inbound.env
+fi
+
+url="${EMAILFLARE_INBOUND_URL:?EMAILFLARE_INBOUND_URL is required}"
+secret="${EMAILFLARE_INBOUND_SECRET:?EMAILFLARE_INBOUND_SECRET is required}"
+recipient="${1:-}"
+
+tmp="$(mktemp "${TMPDIR:-/tmp}/ef-inbound.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT INT TERM
+cat >"$tmp"
+
+# Pass the SMTP envelope recipient, not the To: header: BCC and catch-all
+# delivery need it to find the right inbox.
+if [ -n "$recipient" ]; then
+  set -- -H "x-emailflare-rcpt: $recipient"
+else
+  set --
+fi
+
+code="$(curl -sS -m 60 -o /dev/null -w '%{http_code}' -X POST "$url" \
+  -H 'content-type: message/rfc822' \
+  -H "x-emailflare-secret: $secret" \
+  "$@" --data-binary "@$tmp")" || exit 75
+
+case "$code" in
+  2??) exit 0 ;;
+  4??) exit 67 ;;
+  *)   exit 75 ;;
+esac

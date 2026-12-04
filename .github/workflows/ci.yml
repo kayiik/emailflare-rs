@@ -41,6 +41,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Test inbound Worker adapter
+        run: cd integrations/cloudflare && npm test
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

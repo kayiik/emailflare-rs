@@ -159,6 +159,8 @@ pub struct InboxEmail {
     pub spf: Option<String>,
     pub dkim: Option<String>,
     pub dmarc: Option<String>,
+    /// Upstream spam score (Cloudflare's `X-Cf-Spamh-Score` is 0-5).
+    pub spam_score: Option<f64>,
     pub is_read: i64,
     pub received_at: String,
 }

@@ -107,6 +107,8 @@ machines. Change `BIND` and `PUBLIC_URL` together.
 ## Documentation
 
 - [API reference](docs/API.md) — every endpoint, payload, and response shape
+- [Deployment](docs/DEPLOYMENT.md) — env matrix, systemd, proxy, backups,
+  inbound front-ends
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites
 - [Cloudflare setup](docs/CLOUDFLARE.md) — real delivery, inbound routing,
   and the checklist for testing with live credentials
@@ -145,10 +147,11 @@ src/
   totp.rs            RFC 6238 TOTP + backup codes
   threading.rs       message-id / references threading
   routes/            one module per API area
-static/              dashboard SPA (index.html, app.js, style.css)
+ui/                  dashboard source; `ui/dist` is embedded at build time
 migrations/          SQL schema
+integrations/        inbound adapters (Cloudflare Worker, Postfix relay)
 tests/               functional and browser test suites
-docs/                API, testing, Cloudflare, architecture notes
+docs/                API, deployment, testing, Cloudflare, architecture
 ```
 
 ## What is ported
@@ -182,8 +185,11 @@ docs/                API, testing, Cloudflare, architecture notes
   recorded in `email_logs` and logged, so the whole flow is testable offline.
   Password-reset links are written to the log in this mode (useful locally;
   switch to the Cloudflare driver in production).
-- **Inbound is a webhook**, not an Email Routing worker. Point your MTA or
-  Cloudflare Email Routing at `POST /api/inbound` with the raw message body.
+- **Inbound is a webhook**, not a mail server. Point an MTA or Cloudflare Email
+  Routing at `POST /api/inbound` with the raw message body. Both adapters ship:
+  [`integrations/cloudflare`](integrations/cloudflare/README.md) (Worker) and
+  [`integrations/smtp`](integrations/smtp/README.md) (Postfix). Pick one — see
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 - **Web Push delivery is not included** — subscriptions are stored, but sending
   encrypted push payloads needs a VAPID sender.
 - **DNS records are guidance**, not provisioning. With Cloudflare credentials

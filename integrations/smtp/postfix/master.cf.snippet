@@ -1,0 +1,4 @@
+# Pipe every recipient for the relay domain to the EmailFlare webhook.
+# Columns: service type private unpriv chroot wakeup maxproc command
+emailflare  unix  -  n  n  -  -  pipe
+  flags=Rq user=emailflare argv=/usr/local/bin/ef-inbound ${recipient}

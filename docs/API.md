@@ -698,9 +698,22 @@ matches its own.
 Body: raw RFC-822 (`Content-Type: message/rfc822`). If `INBOUND_SECRET` is set,
 send `X-EmailFlare-Secret: <secret>`.
 
-The recipient address must match a configured inbox. The server threads the
-message by `Message-ID` / `In-Reply-To` / `References`, stores attachments under
-`DATA_DIR`, updates the person, and emits a WebSocket notification.
+A mail front-end may add:
+
+| Header | Meaning |
+|---|---|
+| `X-EmailFlare-Rcpt` | SMTP envelope recipient. Preferred over the `To:` header, so BCC and catch-all delivery reach the right inbox. |
+| `X-EmailFlare-Spam-Score` | Upstream spam score (Cloudflare's is 0-5). Stored as `spam_score`; never enforced. |
+
+Without the score header the server also reads `X-Cf-Spamh-Score`,
+`X-Spam-Score` or `X-Spamd-Score` from the message itself, so a self-hosted
+milter needs no adapter changes.
+
+The recipient must match a configured inbox; anything else returns `404` and is
+not stored. The server threads the message by
+`Message-ID` / `In-Reply-To` / `References`, stores attachments under
+`DATA_DIR`, updates the person, and emits a WebSocket notification. Thread
+messages carry `spam_score` (number or `null`).
 
 ```json
 { "ok": true, "kind": "received", "emailId": "…", "threadId": "…" }

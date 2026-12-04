@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use crate::error::{AppError, AppResult};
-use crate::inbound::{handle_raw, suppress};
+use crate::inbound::{handle_raw, suppress, InboundMeta};
 use crate::state::SharedState;
 use crate::util::now_iso;
 
@@ -160,7 +160,25 @@ async fn inbound(
             return Err(AppError::unauthorized("Invalid inbound secret"));
         }
     }
-    let outcome = handle_raw(&state, &body).await?;
+    // Optional metadata from the mail front-end. Both are absent for a plain
+    // `POST` of an RFC-822 message, which keeps the endpoint MTA-agnostic.
+    let envelope_to = headers
+        .get("x-emailflare-rcpt")
+        .and_then(|v| v.to_str().ok());
+    let spam_score = headers
+        .get("x-emailflare-spam-score")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let outcome = handle_raw(
+        &state,
+        &body,
+        InboundMeta {
+            envelope_to,
+            spam_score,
+        },
+    )
+    .await?;
     Ok(Json(json!({
         "ok": true,
         "kind": outcome.kind,

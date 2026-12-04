@@ -5,7 +5,7 @@ WebSocket, and a local webhook receiver, exactly like a real client.
 
 | Suite | Location | What it proves |
 | --- | --- | --- |
-| API/functional | `tests/e2e.py` | 161 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
+| API/functional | `tests/e2e.py` | 201 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
 | Browser | `tests/browser/ui.js` | The React dashboard works in real Chrome: setup/login, every route, API key creation, send, logs, inbound conversation |
 
 ## API/functional suite
@@ -26,7 +26,7 @@ python3 tests/e2e.py
 Expected output ends with:
 
 ```
-=== 161/161 checks passed, 0 failed ===
+=== 201/201 checks passed, 0 failed ===
 ```
 
 The script exits non-zero if any check fails and prints the failing name plus a
@@ -54,7 +54,7 @@ The suite deletes nothing between runs; start from a fresh database every time
 | Suppressions | add, search, delete, import, CSV export |
 | Lists | create, delete |
 | Inbox | create, duplicate rejection, list, update, routing, members add/list, second inbox |
-| Inbound | raw message accepted, thread creation, thread list/detail/counts/search/inbox filter, read/unread, star persistence, reply threading, attachment metadata + on-disk file |
+| Inbound | raw message accepted, thread creation, thread list/detail/counts/search/inbox filter, read/unread, star persistence, reply threading, attachment metadata + on-disk file, envelope recipient (BCC), spam score from header and from the message, malformed score ignored |
 | People | creation, counts, detail, thread view, mark read, search |
 | Bounce/complaint | DSN classified as bounce and suppressed, ARF classified as complaint and suppressed |
 | Compose | reply delivery, outbound message in thread, `sent_inbox_emails` row |
@@ -78,9 +78,35 @@ The suite deletes nothing between runs; start from a fresh database every time
 - Real delivery through Cloudflare Email Sending (requires `CF_API_TOKEN` and
   `CF_ACCOUNT_ID`; see [CLOUDFLARE.md](CLOUDFLARE.md))
 - Live DNS verification (the suite uses `AUTO_VERIFY_DOMAINS=1`)
-- Cloudflare Email Routing (inbound is tested through `POST /api/inbound`)
+- Cloudflare Email Routing itself (the Worker adapter is unit-tested; the
+  routing rule needs a real zone)
 - Web Push encryption/delivery (subscriptions are stored; no VAPID sender)
 - Browser push permission prompts and service-worker delivery
+
+## Inbound adapters
+
+The app's contract is `POST /api/inbound`; the adapters are tested separately.
+
+```bash
+cd integrations/cloudflare && npm test
+```
+
+Nine `node --test` checks with a fake Email Worker message object and a fake
+`fetch`: forwarding, envelope recipient, spam threshold (including `0` =
+disabled), size guard, 4xx bounce vs 5xx retry, and missing configuration.
+
+The Postfix adapter is verified with a real container:
+
+```bash
+cd integrations/smtp
+docker compose up -d --build
+# from another shell, with the app running and an inbox created:
+python test/send_bcc.py --host 127.0.0.1 --port 25
+```
+
+That path proves the envelope recipient (BCC) and the `X-Spam-Score` fallback
+end to end. It needs Docker and a host that allows the container to reach the
+app; it is not part of CI.
 
 ## Browser suite
 
@@ -100,10 +126,15 @@ page or console error.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` builds the project, starts the server against a
-temporary database, and runs the API suite on every push. Browser tests are not
-run in CI because they need Chrome and a fixed run order; run them locally
-before releasing.
+`.github/workflows/ci.yml` has two jobs on every push and pull request:
+
+- `build-and-test` — builds the dashboard and binary, runs clippy, the Worker
+  adapter's `node --test` suite, then starts the server against a temporary
+  database and runs `tests/e2e.py`.
+- `browser` — builds the dashboard and runs `tests/browser/ui.js` in headless
+  Chrome.
+
+The Postfix adapter needs Docker and port 25, so it stays a manual check.
 
 ## Adding checks
 
