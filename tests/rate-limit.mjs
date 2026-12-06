@@ -102,24 +102,24 @@ try {
   check("admin ready", setup.res.status === 201 && !!cookie, setup.res.status);
   const admin = { cookie };
 
-  const agent = await jsonFetch("/api/admin/agents", {
+  const account = await jsonFetch("/api/admin/users", {
     method: "POST",
-    body: { name: "Burst", email: "burst@rate.test" },
+    body: { name: "Burst", email: "burst@rate.test", loginDisabled: true, createInbox: true },
     headers: admin,
   });
-  check("agent provisioned", agent.res.status === 201 && !!agent.data?.inboxId, agent.res.status);
+  check("account provisioned", account.res.status === 201 && !!account.data?.inboxId, account.res.status);
 
   const key = await jsonFetch("/api/keys", {
     method: "POST",
-    body: { name: "Burst key", type: "live", scope: "global", userId: agent.data?.user?.id },
+    body: { name: "Burst key", type: "live", scope: "global", userId: account.data?.id },
     headers: admin,
   });
   check("bound key created", key.res.status < 300 && /^eflive_/.test(key.data?.key ?? ""), key.res.status);
-  const agentHeaders = { authorization: `Bearer ${key.data?.key}` };
+  const keyHeaders = { authorization: `Bearer ${key.data?.key}` };
 
   const statuses = [];
   for (let i = 0; i < LIMIT; i += 1) {
-    const res = await fetch(BASE + "/api/inbox/inboxes", { headers: agentHeaders });
+    const res = await fetch(BASE + "/api/inbox/inboxes", { headers: keyHeaders });
     statuses.push(res.status);
   }
   check(
@@ -128,20 +128,20 @@ try {
     statuses.join(","),
   );
 
-  const over = await fetch(BASE + "/api/inbox/inboxes", { headers: agentHeaders });
+  const over = await fetch(BASE + "/api/inbox/inboxes", { headers: keyHeaders });
   check("over-budget request is 429", over.status === 429, over.status);
   check("429 carries Retry-After", over.headers.get("retry-after") === "60", over.headers.get("retry-after"));
   const overBody = await over.json().catch(() => ({}));
   check("429 explains itself", /limit/i.test(overBody.error ?? ""), JSON.stringify(overBody));
 
-  const stillBlocked = await fetch(BASE + "/api/inbox/inboxes", { headers: agentHeaders });
+  const stillBlocked = await fetch(BASE + "/api/inbox/inboxes", { headers: keyHeaders });
   check("window stays closed", stillBlocked.status === 429, stillBlocked.status);
 
-  // A second key for the same user starts with its own budget: the limit is
+  // A second key for the same account starts with its own budget: the limit is
   // per credential, so rotating a key is enough to recover from a runaway.
   const second = await jsonFetch("/api/keys", {
     method: "POST",
-    body: { name: "Second key", type: "live", scope: "global", userId: agent.data?.user?.id },
+    body: { name: "Second key", type: "live", scope: "global", userId: account.data?.id },
     headers: admin,
   });
   const fresh = await fetch(BASE + "/api/inbox/inboxes", {
@@ -149,7 +149,7 @@ try {
   });
   check("a different key is not blocked", fresh.status === 200, fresh.status);
 
-  // Dashboard sessions are people, not agents: they are not on this budget.
+  // Dashboard sessions are people, not automation: they are not on this budget.
   const sessionStatuses = [];
   for (let i = 0; i < LIMIT + 3; i += 1) {
     const res = await fetch(BASE + "/api/inbox/inboxes", { headers: admin });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Trash2, Copy, CheckCheck, Key, FlaskConical, Zap, Bot } from "lucide-react";
+import { Plus, Trash2, Copy, CheckCheck, Key, FlaskConical, Zap, UserRound } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import api, { getUsers, type User } from "@/lib/api";
@@ -81,7 +81,7 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 		{ value: "", label: "Unbound — /v1/send only" },
 		...actors.map((u) => ({
 			value: u.id,
-			label: `${u.email}${u.login_disabled ? " (agent)" : ""}`,
+			label: u.email,
 		})),
 	];
 
@@ -166,8 +166,8 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 					<DialogHeader>
 						<DialogTitle>Create API Key</DialogTitle>
 						<DialogDescription>
-							Generate a key for transactional email, or bind one to a user so an agent can work their
-							inbox.
+							Generate a key for transactional email, or bind one to an account so it can work a
+							mailbox.
 						</DialogDescription>
 					</DialogHeader>
 
@@ -179,7 +179,7 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 								value={form.name}
 								onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
 								required
-								placeholder="e.g. Production Backend, Signup Worker, Research agent"
+								placeholder="e.g. Production Backend, Signup Worker, Support mailbox"
 							/>
 						</div>
 
@@ -204,8 +204,8 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 							</Select>
 							<p className="text-2xs text-muted-foreground">
 								{form.userId
-									? "The key reaches this user's inboxes and cannot reach admin routes. It cannot sign in to the dashboard."
-									: "Unbound keys can only call /v1/send. Bind a user to work a mailbox."}
+									? "The key reaches this account's mailboxes and cannot reach admin routes. It cannot sign in to the dashboard."
+									: "Unbound keys can only call /v1/send. Bind an account to work a mailbox."}
 							</p>
 						</div>
 
@@ -306,8 +306,8 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 				description={
 					<>
 						Send transactional mail through{" "}
-						<code className="font-mono text-foreground">POST /v1/send</code>, or bind a key to a user so an
-						agent can work their inbox.
+						<code className="font-mono text-foreground">POST /v1/send</code>, or bind a key to an
+						account so it can work a mailbox.
 					</>
 				}
 				actions={
@@ -370,7 +370,7 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 							</EmptyMedia>
 							<EmptyTitle>No active API keys found</EmptyTitle>
 							<EmptyDescription>
-								Create a key for transactional email, or one bound to an agent so it can work a mailbox.
+								Create a key for transactional email, or one bound to an account so it can work a mailbox.
 							</EmptyDescription>
 						</EmptyHeader>
 					</Empty>
@@ -399,7 +399,7 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 
 											{k.user_email && (
 												<Badge variant="info" className="gap-1">
-													<Bot />
+													<UserRound />
 													acts as {k.user_email}
 												</Badge>
 											)}

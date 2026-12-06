@@ -179,9 +179,10 @@ BASE_URL=http://127.0.0.1:8788 node tests/mcp-server.mjs
 ## Agent key rate limit suite
 
 `tests/rate-limit.mjs` starts its own server on port `8797` with
-`API_KEY_RPM=5`, provisions an agent through `POST /api/admin/agents`, and
-checks that five requests pass, the sixth is `429` with `Retry-After`, a second
-key for the same agent is not blocked, and dashboard sessions are not counted.
+`API_KEY_RPM=5`, creates an account and mailbox through `POST /api/admin/users`,
+and checks that five requests pass, the sixth is `429` with `Retry-After`, a
+second key for the same account is not blocked, and dashboard sessions are not
+counted.
 
 ```bash
 node tests/rate-limit.mjs        # needs cargo build first

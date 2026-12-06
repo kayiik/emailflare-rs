@@ -104,7 +104,7 @@ pub struct User {
     #[allow(dead_code)]
     pub totp_pending_secret: Option<String>,
     pub totp_enabled: i64,
-    /// Provisioned accounts (agents) cannot sign in through the browser.
+    /// Accounts created without sign-in cannot use the dashboard.
     pub login_disabled: i64,
     #[serde(default)]
     pub token_version: i64,
