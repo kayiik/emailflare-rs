@@ -486,10 +486,14 @@ export class EmailflareClient {
         }
         return body as T;
       } catch (error) {
+        // A transport failure (no status) or a 5xx is worth one more attempt;
+        // a 4xx means the request itself is wrong. Retries reuse the same
+        // Idempotency-Key, so a duplicate message cannot be created.
+        const status = error instanceof EmailflareError ? error.status : 0;
         const retryable =
           attempt < (options.retry ?? 0) &&
-          !(error instanceof EmailflareError) &&
-          !isAbort(error);
+          !isAbort(error) &&
+          (status === 0 || status >= 500);
         if (!retryable) throw error;
         attempt += 1;
         await sleep(250 * attempt);

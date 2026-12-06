@@ -67,7 +67,8 @@ await mail.send({
 
 Returns `{ ok, id, threadId, personId, cached? }`. Two calls with the same
 `idempotencyKey` create one message; the second returns `cached: true`. The
-client generates a key when omitted and retries once on a network error.
+client generates a key when omitted and retries once, with that same key, on a
+network error or a 5xx. A 4xx is never retried.
 
 ### `reply(threadId, input?)`
 
