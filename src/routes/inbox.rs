@@ -12,7 +12,7 @@ use crate::threading::{
 use crate::trust::{self, TrustedSender};
 use crate::util::{is_email, new_id, now_iso};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
@@ -1646,19 +1646,104 @@ async fn download_attachment(
         .await
         .map_err(|_| AppError::not_found("Attachment file is missing"))?;
 
-    let disposition = format!(
-        "attachment; filename=\"{}\"",
-        filename.replace('"', "").replace(['\r', '\n'], "")
-    );
     Ok((
         [
-            (header::CONTENT_TYPE, content_type),
-            (header::CONTENT_DISPOSITION, disposition),
+            // The sender chose the type, so it is echoed only if it is a plain
+            // `type/subtype`; parameters are stripped and anything malformed
+            // falls back to octet-stream. A caller that wants to handle the
+            // file (an agent's PDF or image tooling) needs the real type.
+            (
+                header::CONTENT_TYPE,
+                attachment_media_type(&content_type),
+            ),
+            // Always a download, in every case, including `text/html` and
+            // `image/svg+xml`: nothing sender-controlled renders as a document
+            // on this origin.
+            (header::CONTENT_DISPOSITION, content_disposition(&filename)),
             (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
+            (
+                HeaderName::from_static("x-content-type-options"),
+                "nosniff".to_string(),
+            ),
+            (
+                HeaderName::from_static("content-security-policy"),
+                "default-src 'none'; sandbox".to_string(),
+            ),
         ],
         bytes,
     )
         .into_response())
+}
+
+/// The sender-declared media type, reduced to `type/subtype`.
+///
+/// A message can declare anything, including a value that is not a media type
+/// at all, so the essence is validated against the RFC 9110 token grammar and
+/// anything else becomes `application/octet-stream`.
+fn attachment_media_type(raw: &str) -> String {
+    let essence = raw.split(';').next().unwrap_or("").trim();
+    let Some((kind, subtype)) = essence.split_once('/') else {
+        return "application/octet-stream".to_string();
+    };
+    let valid = !kind.is_empty()
+        && !subtype.is_empty()
+        && essence.len() <= 200
+        && kind.bytes().all(is_mime_token_byte)
+        && subtype.bytes().all(is_mime_token_byte);
+    if valid {
+        essence.to_ascii_lowercase()
+    } else {
+        "application/octet-stream".to_string()
+    }
+}
+
+/// `attachment; filename="…"; filename*=UTF-8''…`
+///
+/// The quoted form keeps ordinary names (spaces, dots) readable; the RFC 5987
+/// form carries the real bytes for everything else, so a Unicode filename
+/// survives a round trip instead of turning into underscores.
+fn content_disposition(filename: &str) -> String {
+    let ascii: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() && c != '"' && c != '\\' && c != '/' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ascii = ascii.trim();
+    let ascii = if ascii.is_empty() { "attachment" } else { ascii };
+    let mut encoded = String::with_capacity(filename.len());
+    for byte in filename.bytes() {
+        if is_mime_token_byte(byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
+/// RFC 9110 `tchar`, used for both media types and RFC 5987 attr-char.
+fn is_mime_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
 }
 
 // ── People import ────────────────────────────────────────────────────────────

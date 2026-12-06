@@ -128,8 +128,11 @@ row id, not its address; `listInboxes()` returns both.
 const { filename, contentType, bytes } = await mail.downloadAttachment(attachment.id);
 ```
 
-`bytes` is a `Uint8Array`. Attachment metadata is on each inbound message's
-`attachments` array.
+`bytes` is a `Uint8Array`, `contentType` is the sender-declared media type, and
+`filename` is decoded from `filename*=UTF-8''…` when present, so Unicode names
+survive. Attachment metadata (id, filename, content_type, size) is on each
+inbound message's `attachments` array. The service does not parse the bytes —
+hand `contentType` to whatever you already use for that file type.
 
 ## Raw HTTP
 

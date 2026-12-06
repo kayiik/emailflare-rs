@@ -246,7 +246,7 @@ const raw = [
   "Can you confirm?",
   `--${boundary}`,
   "Content-Type: application/pdf",
-  'Content-Disposition: attachment; filename="doc.pdf"',
+  "Content-Disposition: attachment; filename*=UTF-8''r%C3%A9sum%C3%A9%20%28final%29.pdf",
   "Content-Transfer-Encoding: base64",
   "",
   pdf,
@@ -273,7 +273,7 @@ const attachment = inboundDetail.attachments[0];
 const downloaded = await mail.downloadAttachment(attachment.id);
 check(
   "client downloadAttachment",
-  downloaded.filename === "doc.pdf" &&
+  downloaded.filename === "résumé (final).pdf" &&
     downloaded.contentType.includes("pdf") &&
     downloaded.bytes.length > 0,
   `${downloaded.filename} ${downloaded.contentType} ${downloaded.bytes.length}`,
