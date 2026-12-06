@@ -443,6 +443,68 @@ if r.status_code == 200:
     m = d["messages"][0]
     check("absent auth verdicts stay null", (m["spf"], m["dkim"], m["dmarc"]) == (None, None, None),
           (m.get("spf"), m.get("dkim"), m.get("dmarc")))
+
+# ── Trust labels ────────────────────────────────────────────────────────────
+# A declaration is per inbox and grants nothing; the label is for the owner.
+inbox_id = next(i["id"] for i in admin.get("/api/inbox/inboxes").json()
+                if i["email"] == "support@mail.example.com")
+
+r = admin.post(f"/api/inbox/inboxes/{inbox_id}/trusted-senders",
+               json={"sender": "trusted.test", "scope": "domain"})
+check("trusted sender added", r.status_code == 200 and r.json()["scope"] == "domain", r.text[:160])
+trusted_row = r.json().get("id") if r.status_code == 200 else None
+r = admin.get(f"/api/inbox/inboxes/{inbox_id}/trusted-senders")
+check("trusted sender listed", r.status_code == 200
+      and any(row["sender"] == "trusted.test" for row in r.json()["data"]), r.text[:160])
+
+# Prior correspondence: the inbox has written to this address before.
+admin.post("/api/inbox/compose", json={"from": "support@mail.example.com",
+                                       "to": "known@example.com",
+                                       "subject": "E2E first contact", "text": "hello"})
+
+
+def trust_of(resp):
+    if resp.status_code != 200:
+        return {}
+    return admin.get(f"/api/inbox/threads/{resp.json()['threadId']}").json()["messages"][0]
+
+
+def inbound_from(sender, subject, mid, extra=()):
+    return inbound("\r\n".join([
+        f"From: {sender}", "To: support@mail.example.com", f"Subject: {subject}",
+        f"Message-ID: <{mid}@example.com>", *extra,
+        "Date: Mon, 01 Jan 2026 14:00:00 +0000",
+        "Content-Type: text/plain; charset=utf-8", "", "Body.", "",
+    ]))
+
+
+m = trust_of(inbound_from("A <a@trusted.test>", "E2E trusted", "e2e-trusted",
+                          ("Authentication-Results: mx.test; dmarc=pass header.from=trusted.test",)))
+check("trust: declared sender is trusted",
+      m.get("trust") == "trusted" and m.get("trust_reason") == "declared", m.get("trust"))
+
+m = trust_of(inbound_from("Internal <agent@mail.example.com>", "E2E internal", "e2e-internal"))
+check("trust: instance domain is internal", m.get("trust") == "internal", m.get("trust"))
+
+m = trust_of(inbound_from("Stranger <stranger@far.test>", "E2E unknown", "e2e-unknown",
+                          ("Authentication-Results: mx.test; dmarc=pass header.from=far.test",)))
+check("trust: authenticated stranger is unknown", m.get("trust") == "unknown", m.get("trust"))
+
+m = trust_of(inbound_from("Spoof <spoofer@bad.test>", "E2E unauthenticated", "e2e-unauthenticated",
+                          ("Authentication-Results: mx.test; dmarc=fail header.from=bad.test",)))
+check("trust: failed dmarc is unauthenticated", m.get("trust") == "unauthenticated", m.get("trust"))
+
+m = trust_of(inbound_from("Spammy <spammy@bad.test>", "E2E suspicious", "e2e-suspicious",
+                          ("Authentication-Results: mx.test; dmarc=fail header.from=bad.test",
+                           "X-Cf-Spamh-Score: 4")))
+check("trust: failed dmarc plus spam is suspicious", m.get("trust") == "suspicious", m.get("trust"))
+
+m = trust_of(inbound_from("Known <known@example.com>", "E2E known", "e2e-known"))
+check("trust: prior correspondence is known",
+      m.get("trust") == "known" and m.get("trust_reason") == "prior_correspondence", m.get("trust"))
+
+r = admin.delete(f"/api/inbox/inboxes/{inbox_id}/trusted-senders/{trusted_row}")
+check("trusted sender deleted", r.status_code == 200, r.text[:160])
 # bounce
 bounce = "\r\n".join([
     "From: Mailer Daemon <mailer-daemon@example.com>", "To: support@mail.example.com",

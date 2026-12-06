@@ -12,6 +12,7 @@ mod send;
 mod state;
 mod threading;
 mod totp;
+mod trust;
 mod util;
 mod webhooks;
 
