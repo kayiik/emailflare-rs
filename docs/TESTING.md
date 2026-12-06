@@ -124,13 +124,41 @@ the dialog, sends with it, and checks the logs page and an inbound
 conversation. Screenshots go to `tests/browser/screenshots-ui/`. It fails on any
 page or console error.
 
+## Agent client suite
+
+`tests/agent-client.mjs` drives [`agent/client.ts`](../agent/client.ts) against a
+running server. It creates (or reuses) an admin, a domain, an inbox, a member
+user, and a user-bound key, then exercises every client method: counts, send
+with an idempotency replay, list/read, labels, star/archive, read state, trusted
+senders, an inbound attachment, and a threaded reply that is replayed. The
+replay check is what proves the client's retry story.
+
+```bash
+BASE_URL=http://127.0.0.1:8788 node --experimental-strip-types tests/agent-client.mjs
+```
+
+It is safe to run repeatedly against the same database: it reuses the domain,
+inbox, and user, and derives unique idempotency keys per run. Node 22.6 or newer
+is required for type stripping.
+
+The client is typechecked separately, using the TypeScript the dashboard already
+installs:
+
+```bash
+cd ui && ./node_modules/.bin/tsc -p ../agent/tsconfig.json   # or make agent-check
+```
+
+The fixtures in [`agent/evals/`](../agent/evals/README.md) are harness-neutral
+behaviour tests, not part of this suite.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` has two jobs on every push and pull request:
 
-- `build-and-test` — builds the dashboard and binary, runs clippy, the Worker
-  adapter's `node --test` suite, then starts the server against a temporary
-  database and runs `tests/e2e.py`.
+- `build-and-test` — builds the dashboard and binary, typechecks the agent
+  client, runs clippy, the Worker adapter's `node --test` suite, then starts the
+  server against a temporary database and runs `tests/e2e.py` followed by
+  `tests/agent-client.mjs`.
 - `browser` — builds the dashboard and runs `tests/browser/ui.js` in headless
   Chrome.
 

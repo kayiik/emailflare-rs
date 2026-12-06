@@ -1,8 +1,12 @@
-.PHONY: build run ui check-port e2e e2e-browser clean
+.PHONY: build run ui check-port e2e e2e-browser agent-check clean
 
 # The dashboard is embedded at compile time, so build it before cargo.
 ui:
 	cd ui && npm ci && npm run build
+
+# Typecheck the agent client with the TypeScript the dashboard already installs.
+agent-check:
+	cd ui && ./node_modules/.bin/tsc -p ../agent/tsconfig.json
 
 build: ui
 	cargo build

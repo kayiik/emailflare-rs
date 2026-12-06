@@ -1,9 +1,21 @@
 # Agent access: a mailbox-owned API principal
 
 Status: implemented (migration `0004`, `docs/API.md` § Agent access). Scope
-agreed: no MCP server, no draft/approval objects, no prompt-injection policy in
-the mail service. The service is a mail account with an API; what the agent does
-with a body is the harness's problem.
+agreed at the time: no draft/approval objects, no prompt-injection policy in
+the mail service. The service is a mail account with an API; what the agent
+does with a body is the harness's problem.
+
+The harness-facing surface lives in [`agent/`](../agent/README.md): a typed
+client, a skill with progressive references, and adversarial fixtures. A Code
+Mode MCP server is a thin wrapper over that client, not a second API.
+
+## Earlier blockers (all resolved)
+
+| # | Blocker | Resolution |
+| --- | --- | --- |
+| 1 | Inbox routes required a session cookie | `CurrentUser` accepts a user-bound `Authorization: Bearer` key |
+| 2 | No "what is new since X" | `since` + `cursor` on `/api/inbox/threads`, `newSince` on counts |
+| 3 | Replies were not idempotent | `Idempotency-Key` on `/api/inbox/compose` |
 
 ## Goal
 
@@ -21,16 +33,9 @@ No new permission model. The agent is a normal `member` user with
 existing authorization rule (`inbox_members`, IDOR guards, `require_access`)
 applies unchanged.
 
-Non-goals: MCP/tool server, draft or approval state, sender allowlists,
-attachment scanning, per-user read state, custom labels/folders.
-
-## Current blockers
-
-| # | Blocker | Evidence |
-| --- | --- | --- |
-| 1 | Inbox routes require a session cookie; API keys cannot read | `CurrentUser` in `src/auth.rs` only reads `ef_session`; `/v1/send` is the only `ApiKeyAuth` route |
-| 2 | No "what is new since X" | `/api/inbox/threads` takes `page`/`limit` only |
-| 3 | Replies are not idempotent | `/v1/send` honours `Idempotency-Key` (`email_logs.idempotency_key`), `/api/inbox/compose` does not |
+Non-goals: draft or approval state, sender allowlists, attachment scanning,
+per-user read state. Labels and a junk view now exist; see
+[`TRUST-AND-LABELS.md`](TRUST-AND-LABELS.md).
 
 ## Design
 
@@ -212,9 +217,9 @@ PR 1 is the only blocker; 2 and 3 are independent and can land in any order.
 
 ## Open questions
 
-- Custom labels/folders: today "folder" is inbox + `view`. Real folders need a
-  `labels` table and a thread-label join. Defer until an agent actually needs
-  more than one folder per mailbox.
+- Real folders: labels cover workflow state (`needs-reply`, `processed`,
+  `junk`), and `view` covers the inbox axes. Add nested folders only when an
+  agent actually needs a second storage axis.
 - Rate limiting per token: today only `/v1/send` is limited (100/min per key).
   Read polling has no limit; add a cheap per-token bucket only if a runaway
   agent becomes a real problem.

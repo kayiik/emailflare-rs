@@ -1,0 +1,10 @@
+{
+  "name": "@emailflare/agent",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Typed client and skill for an emailflare mailbox",
+  "exports": {
+    ".": "./client.ts"
+  }
+}
