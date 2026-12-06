@@ -5,6 +5,16 @@ All methods are on `EmailflareClient` (`agent/client.ts`). Errors throw
 
 ## Threads
 
+### `listInboxes()`
+
+The inboxes this token's user is a member of. `id` is what trusted-sender
+methods take; `email` is what `from` and the `inbox` filter take.
+
+```ts
+const inboxes = await mail.listInboxes();
+const id = inboxes.find((i) => i.email === "agent@example.com")?.id;
+```
+
 ### `listThreads(params?)`
 
 ```ts
@@ -110,8 +120,7 @@ await mail.removeTrustedSender(inboxId, rows[0].id);
 ```
 
 Adding an existing `(sender, scope)` pair updates it. `inboxId` is the inbox
-row id, not its address; list inboxes with `GET /api/inbox/inboxes` when you
-need it.
+row id, not its address; `listInboxes()` returns both.
 
 ## Attachments
 

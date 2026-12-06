@@ -129,6 +129,15 @@ export interface Counts {
   since: string | null;
 }
 
+export interface Inbox {
+  id: string;
+  email: string;
+  display_name: string | null;
+  mode: string;
+  routing: { configured: boolean; error: string | null };
+  created_at: string;
+}
+
 export interface TrustedSender {
   id: string;
   sender: string;
@@ -251,6 +260,14 @@ export class EmailflareClient {
   }
 
   // ── Reading ────────────────────────────────────────────────────────────────
+
+  /**
+   * The inboxes this token's user is a member of. Use `id` for declarations
+   * (trusted senders); `email` is what goes in `from` and `inbox` filters.
+   */
+  listInboxes(): Promise<Inbox[]> {
+    return this.#request<Inbox[]>("GET", "/api/inbox/inboxes");
+  }
 
   /** Threads, newest first unless `since` is set (then oldest first). */
   listThreads(params: ListThreadsParams = {}): Promise<ThreadPage> {

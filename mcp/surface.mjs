@@ -6,6 +6,15 @@
 
 export const SURFACE = [
   {
+    name: "listInboxes",
+    kind: "method",
+    signature: "listInboxes(): Promise<Inbox[]>",
+    description:
+      "The inboxes this token's user is a member of: { id, email, display_name, mode, routing, created_at }. Use `id` for trusted-sender declarations; use `email` for the `from` field and the `inbox` filter.",
+    example: "const inboxes = await mail.listInboxes();",
+    keywords: "inbox list addresses mailbox id from send",
+  },
+  {
     name: "counts",
     kind: "method",
     signature: "counts({ since?: string }): Promise<Counts>",
