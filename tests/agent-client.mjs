@@ -37,6 +37,60 @@ async function jsonFetch(path, { method = "GET", body, headers = {} } = {}) {
   return { res, data };
 }
 
+// 0. Transport, without a server: a 5xx is retried once with the same
+// Idempotency-Key, a 4xx is not retried at all.
+const seenKeys = [];
+let flakyCalls = 0;
+const flaky = new EmailflareClient({
+  baseUrl: "http://fake.test",
+  token: "fake",
+  fetch: async (_url, init) => {
+    flakyCalls += 1;
+    seenKeys.push(init?.headers?.["idempotency-key"]);
+    if (flakyCalls === 1) {
+      return new Response(JSON.stringify({ error: "upstream" }), { status: 503 });
+    }
+    return new Response(
+      JSON.stringify({ ok: true, id: "x", threadId: "t", personId: "p" }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  },
+});
+const retried = await flaky.send({
+  from: "a@b.test",
+  to: "c@d.test",
+  subject: "s",
+  text: "t",
+  idempotencyKey: "k-1",
+});
+check("client retries a 5xx once", flakyCalls === 2 && retried.ok === true, flakyCalls);
+check(
+  "retry reuses the idempotency key",
+  seenKeys.length === 2 && seenKeys[0] === "k-1" && seenKeys[1] === "k-1",
+  seenKeys.join(","),
+);
+
+let strictCalls = 0;
+const strict = new EmailflareClient({
+  baseUrl: "http://fake.test",
+  token: "fake",
+  fetch: async () => {
+    strictCalls += 1;
+    return new Response(JSON.stringify({ error: "bad" }), { status: 400 });
+  },
+});
+let strictError = null;
+try {
+  await strict.send({ from: "a@b.test", to: "c@d.test", subject: "s", text: "t" });
+} catch (error) {
+  strictError = error;
+}
+check(
+  "client does not retry a 4xx",
+  strictCalls === 1 && strictError?.status === 400,
+  `${strictCalls} ${strictError?.status}`,
+);
+
 // 1. Admin session: create on a fresh instance, log in otherwise.
 const setup = await fetch(BASE + "/api/setup", {
   method: "POST",
