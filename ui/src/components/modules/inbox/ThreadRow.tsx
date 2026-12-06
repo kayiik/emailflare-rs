@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Archive, ArchiveRestore, Mail, MailOpen, Star } from "lucide-react";
+import { Archive, ArchiveRestore, Mail, MailOpen, ShieldOff, Star } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 export interface ThreadActions {
 	onToggleStar: (thread: ThreadSummary) => void;
 	onToggleArchive: (thread: ThreadSummary) => void;
+	onToggleJunk: (thread: ThreadSummary) => void;
 	onToggleRead: (thread: ThreadSummary) => void;
 }
 
@@ -35,10 +36,13 @@ function ThreadRow({
 	onSelect,
 	onToggleStar,
 	onToggleArchive,
+	onToggleJunk,
 	onToggleRead,
 }: ThreadRowProps) {
 	const unread = thread.unread_count > 0;
 	const name = senderName(thread.counterparty_name, thread.counterparty_email);
+	const isJunk = thread.labels.includes("junk");
+	const chips = thread.labels.filter((l) => l !== "junk").slice(0, 2);
 
 	return (
 		<ContextMenu>
@@ -118,6 +122,14 @@ function ThreadRow({
 						<p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
 							{previewText(thread.latest_snippet) || "No preview"}
 						</p>
+						{chips.map((label) => (
+							<span
+								key={label}
+								className="shrink-0 rounded-sm bg-primary/10 px-1.5 text-2xs font-medium text-primary"
+							>
+								{label}
+							</span>
+						))}
 						{showMailbox && (
 							<span className="max-w-28 shrink-0 truncate rounded-sm bg-muted px-1.5 text-2xs text-muted-foreground">
 								{thread.inbox_address.split("@")[0]}
@@ -155,6 +167,10 @@ function ThreadRow({
 					{thread.is_starred ? "Remove star" : "Star"}
 				</ContextMenuItem>
 				<ContextMenuSeparator />
+				<ContextMenuItem onClick={() => onToggleJunk(thread)}>
+					<ShieldOff />
+					{isJunk ? "Not junk" : "Move to junk"}
+				</ContextMenuItem>
 				<ContextMenuItem onClick={() => onToggleArchive(thread)}>
 					{thread.is_archived ? <ArchiveRestore /> : <Archive />}
 					{thread.is_archived ? "Move to inbox" : "Archive"}

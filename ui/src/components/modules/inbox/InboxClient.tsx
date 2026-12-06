@@ -5,11 +5,13 @@ import { useSearchParams } from "next/navigation";
 import { Keyboard, Mail } from "lucide-react";
 import { toast } from "sonner";
 import {
+	addThreadLabel,
 	getInboxes,
 	getThreadDetails,
 	composeSend,
 	markThreadRead,
 	markThreadUnread,
+	removeThreadLabel,
 	replyTo,
 	setThreadState,
 	type Inbox as InboxType,
@@ -47,10 +49,11 @@ const VIEW_TITLES: Record<ThreadView, string> = {
 	unread: "Inbox",
 	starred: "Starred",
 	archived: "Archived",
+	junk: "Junk",
 };
 
 function parseView(raw: string | null): ThreadView {
-	return raw === "starred" || raw === "archived" || raw === "unread" ? raw : "inbox";
+	return raw === "starred" || raw === "archived" || raw === "unread" || raw === "junk" ? raw : "inbox";
 }
 
 function ReaderSkeleton() {
@@ -236,6 +239,52 @@ export default function InboxClient({ initialThreads, initialInboxes }: InboxCli
 		[view, isMobile, selectThread, closeThread, removeThread, patchThread, refresh],
 	);
 
+	const toggleJunk = useCallback(
+		async (t: ThreadSummary) => {
+			const isJunk = t.labels.includes("junk");
+			const nextLabels = isJunk ? t.labels.filter((l) => l !== "junk") : [...t.labels, "junk"];
+			// Junk is a place, not a blocked state: the thread only leaves the
+			// current list when that list is not the junk list.
+			const leavesView = isJunk ? view === "junk" : view !== "junk";
+
+			if (leavesView) {
+				if (selectedRef.current === t.id) {
+					const list = threadsRef.current;
+					const idx = list.findIndex((x) => x.id === t.id);
+					const neighbour = list[idx + 1] ?? list[idx - 1];
+					if (neighbour && !isMobile) selectThread(neighbour.id);
+					else closeThread();
+				}
+				removeThread(t.id);
+			} else {
+				patchThread(t.id, { labels: nextLabels });
+			}
+
+			try {
+				if (isJunk) await removeThreadLabel(t.id, "junk");
+				else await addThreadLabel(t.id, "junk");
+				invalidateThreadCounts();
+				toast(isJunk ? "Moved back to inbox" : "Moved to junk", {
+					action: {
+						label: "Undo",
+						onClick: () => {
+							(isJunk ? addThreadLabel(t.id, "junk") : removeThreadLabel(t.id, "junk"))
+								.then(() => {
+									invalidateThreadCounts();
+									refresh();
+								})
+								.catch(() => toast.error("Couldn't undo."));
+						},
+					},
+				});
+			} catch {
+				toast.error("Couldn't update the thread.");
+				refresh();
+			}
+		},
+		[view, isMobile, selectThread, closeThread, removeThread, patchThread, refresh],
+	);
+
 	const toggleRead = useCallback(
 		async (t: ThreadSummary) => {
 			const makeUnread = t.unread_count === 0;
@@ -337,6 +386,7 @@ export default function InboxClient({ initialThreads, initialInboxes }: InboxCli
 			onCompose={() => setComposeOpen(true)}
 			onToggleStar={toggleStar}
 			onToggleArchive={toggleArchive}
+			onToggleJunk={toggleJunk}
 			onToggleRead={toggleRead}
 		/>
 	);
@@ -353,6 +403,7 @@ export default function InboxClient({ initialThreads, initialInboxes }: InboxCli
 				onReplySend={handleReplySend}
 				onToggleStar={() => toggleStar(selectedSummary)}
 				onToggleArchive={() => toggleArchive(selectedSummary)}
+				onToggleJunk={() => toggleJunk(selectedSummary)}
 				onMarkUnread={() => toggleRead(selectedSummary)}
 				onBack={closeThread}
 			/>

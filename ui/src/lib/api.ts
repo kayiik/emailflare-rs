@@ -229,13 +229,15 @@ export interface ThreadSummary {
 	total_count: number;
 	is_starred: boolean;
 	is_archived: boolean;
+	labels: string[];
 }
 
-export type ThreadView = "inbox" | "unread" | "starred" | "archived";
+export type ThreadView = "inbox" | "unread" | "starred" | "archived" | "junk";
 
 export interface ThreadCounts {
 	unread: number;
 	starred: number;
+	junk: number;
 	perInbox: Record<string, number>;
 }
 
@@ -268,6 +270,19 @@ export async function setThreadState(
 export async function getThreadDetails(threadId: string): Promise<Thread> {
 	const { data } = await api.get<Thread>(`/api/inbox/threads/${threadId}`);
 	return data;
+}
+
+export async function getThreadLabels(threadId: string): Promise<string[]> {
+	const { data } = await api.get<{ data: string[] }>(`/api/inbox/threads/${threadId}/labels`);
+	return data.data;
+}
+
+export async function addThreadLabel(threadId: string, label: string): Promise<void> {
+	await api.post(`/api/inbox/threads/${threadId}/labels`, { label });
+}
+
+export async function removeThreadLabel(threadId: string, label: string): Promise<void> {
+	await api.delete(`/api/inbox/threads/${threadId}/labels/${encodeURIComponent(label)}`);
 }
 
 export async function markThreadRead(threadId: string): Promise<void> {

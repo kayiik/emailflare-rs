@@ -117,6 +117,8 @@ use `camelCase` where noted.
 | POST | `/api/inbox/threads/{id}/mark-read` | inbox |
 | POST | `/api/inbox/threads/{id}/mark-unread` | inbox |
 | PATCH | `/api/inbox/threads/{id}/state` | inbox |
+| GET/POST | `/api/inbox/threads/{id}/labels` | inbox |
+| DELETE | `/api/inbox/threads/{id}/labels/{label}` | inbox |
 | GET | `/api/inbox/people` | inbox |
 | POST | `/api/inbox/people/import` | inbox |
 | GET | `/api/inbox/people/{id}` | inbox |
@@ -486,8 +488,13 @@ Suppression reasons include `manual`, `unsubscribed`, `hard_bounce`,
 
 ### Threads
 
-`GET /api/inbox/threads` supports `view=inbox|unread|starred|archived`,
-`inbox=<address>`, `search=`, `page`, `limit`, and `since`.
+`GET /api/inbox/threads` supports `view=inbox|unread|starred|archived|junk`,
+`label=<slug>`, `inbox=<address>`, `search=`, `page`, `limit`, and `since`.
+
+`junk` is a place, not a blocked state. Threads carrying the `junk` label are
+hidden from the normal views (including `starred`, `unread` and `since` polls),
+and `view=junk` lists them. `label=<slug>` filters on any label and can be
+combined with a view; an explicit `label=junk` reaches junk from any view.
 
 `since` is an exclusive lower bound on thread activity (RFC 3339). Only threads
 with `last_message_at > since` are returned, oldest first, so the response's
@@ -505,14 +512,17 @@ overlap by a second.
 
 Rows include `id`, `subject`,
 `counterparty_email`, `counterparty_name`, `inbox_address`, `latest_snippet`,
-`last_message_at`, `unread_count`, `total_count`, `is_starred`, `is_archived`.
+`last_message_at`, `unread_count`, `total_count`, `is_starred`, `is_archived`,
+and `labels` (an array of lowercase slugs).
 
 - `GET /api/inbox/threads/counts?since=` →
-  `{ unread, starred, perInbox: { address: n }, newSince, since }`. `newSince`
+  `{ unread, starred, junk, perInbox: { address: n }, newSince, since }`.
+  `junk` counts threads in the junk view; junk threads are excluded from
+  `unread`, `starred` and `newSince`. `newSince`
   is the number of threads with mail received after `since` (`0` when absent),
   so "did anything arrive?" is one small request.
 - `GET /api/inbox/threads/{id}` →
-  `{ person, thread, messages, attachments, total, page, limit, pages }`.
+  `{ person, thread, messages, attachments, labels, total, page, limit, pages }`.
   `thread` and `messages` are the same ordered list (kept for the dashboard);
   each message carries `attachments`, `body_r2_key`, and sender authentication
   as `spf`, `dkim`, `dmarc`. Those are the verdict tokens from the topmost
@@ -528,6 +538,18 @@ Rows include `id`, `subject`,
   `Content-Disposition: attachment` and its original filename
 - `POST /api/inbox/threads/{id}/mark-read`, `mark-unread`
 - `PATCH /api/inbox/threads/{id}/state` `{ "isStarred": true, "isArchived": false }`
+- `GET /api/inbox/threads/{id}/labels` → `{ data: ["junk", "needs-reply"] }`
+- `POST /api/inbox/threads/{id}/labels` `{ "label": "needs-reply" }` → `201`
+  `{ ok, label }`. Labels are stored lowercase; allowed characters are
+  `a-z`, `0-9`, `.`, `_` and `-`, up to 40 characters. Adding an existing label
+  is idempotent.
+- `DELETE /api/inbox/threads/{id}/labels/{label}` → `{ ok, label }`
+
+`unauthenticated` is applied automatically when the topmost
+`Authentication-Results` header reports `dmarc=fail` or `dmarc=softfail`. That
+is a label, not a block: forwarding and mailing lists fail authentication
+legitimately. An owner may remove it; a later unauthenticated message in the
+same thread re-applies it.
 
 Members only see threads belonging to inboxes they are assigned to. Asking for
 another inbox returns an empty page rather than a `403`, so addresses cannot be
