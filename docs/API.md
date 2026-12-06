@@ -476,6 +476,13 @@ Suppression reasons include `manual`, `unsubscribed`, `hard_bounce`,
   whether Cloudflare credentials are present
 - `GET/POST /api/inbox/inboxes/{id}/members` with `{ "userId": "…" }`
 - `DELETE /api/inbox/inboxes/{id}/members/{userId}`
+- `GET/POST /api/inbox/inboxes/{id}/trusted-senders` — per-inbox sender
+  declarations, managed by any member of the inbox. Body:
+  `{ "sender": "ysada@xhad.com" | "xhad.com", "scope": "address" | "domain",
+  "includeSubdomains": false, "reason": "vendor" }`. `scope` is inferred from
+  the sender when omitted. A declaration grants no capability; it only changes
+  the `trust` label returned with mail from that sender.
+- `DELETE /api/inbox/inboxes/{id}/trusted-senders/{senderId}`
 
 ### Threads
 
@@ -512,6 +519,11 @@ Rows include `id`, `subject`,
   `Authentication-Results` header (`pass`, `fail`, `softfail`, `none`, …),
   lowercased, or `null` when no such header exists. `null` means no evidence,
   not failure — see [`TRUST-AND-LABELS.md`](TRUST-AND-LABELS.md).
+- Inbound messages also carry `trust` (`trusted`, `internal`, `suspicious`,
+  `unauthenticated`, `known`, `unknown`) and `trust_reason` (`declared`,
+  `internal_domain`, `prior_correspondence`, or `null`). Precedence is
+  declaration → instance domain → suspicious → unauthenticated → history →
+  unknown; it labels mail and never blocks it.
 - `GET /api/inbox/attachments/{id}` streams the stored blob with
   `Content-Disposition: attachment` and its original filename
 - `POST /api/inbox/threads/{id}/mark-read`, `mark-unread`

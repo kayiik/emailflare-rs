@@ -87,7 +87,7 @@ Derived per message, never stored as authority:
 |---|---|
 | `trusted` | sender matches a `trusted_senders` row for this inbox |
 | `internal` | sender domain is hosted by this instance (your own fleet) |
-| `known` | this inbox has corresponded with the sender before (`people`) |
+| `known` | this inbox has sent mail to the sender before |
 | `unknown` | authenticated or not, but no history and no declaration |
 | `unauthenticated` | no trust declaration and `dmarc` is `fail`/`softfail` |
 | `suspicious` | unauthenticated **and** spam score at or above the display threshold |
@@ -98,6 +98,11 @@ harness may treat it as trusted or not.
 
 An optional `trust_reason` (`declared`, `internal_domain`, `prior_correspondence`)
 explains non-`unknown` values, so a client does not have to re-derive why.
+
+Precedence, highest first: `trusted` → `internal` → `suspicious` →
+`unauthenticated` → `known` → `unknown`. Authentication failure outranks
+history on purpose: history says the address was legitimate before, not that
+this message is. A declaration outranks both because it is the owner's word.
 
 ## Labels
 

@@ -9,6 +9,7 @@ use crate::state::SharedState;
 use crate::threading::{
     build_reply_to_address, resolve_thread_id, thread_message_id, upsert_person,
 };
+use crate::trust::{self, TrustedSender};
 use crate::util::{is_email, new_id, now_iso};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -46,6 +47,14 @@ fn inboxes_routes() -> Router<SharedState> {
         .route(
             "/inbox/inboxes/{id}/members/{user_id}",
             axum::routing::delete(remove_member),
+        )
+        .route(
+            "/inbox/inboxes/{id}/trusted-senders",
+            get(list_trusted_senders).post(add_trusted_sender),
+        )
+        .route(
+            "/inbox/inboxes/{id}/trusted-senders/{sender_id}",
+            axum::routing::delete(remove_trusted_sender),
         )
 }
 
@@ -309,6 +318,163 @@ async fn remove_member(
         .bind(&user_id)
         .execute(&state.db)
         .await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+// ── Trusted senders ─────────────────────────────────────────────────────────
+//
+// A declaration is per inbox and grants no capability: it only changes the
+// `trust` label returned with mail from that sender. Any member of the inbox
+// may manage it — the owner's discipline, not an admin policy.
+
+/// The inbox, if the caller is an admin or a member of it.
+async fn inbox_for_member(state: &SharedState, user: &CurrentUser, id: &str) -> AppResult<Inbox> {
+    let inbox = sqlx::query_as::<_, Inbox>("SELECT * FROM inboxes WHERE id = ? LIMIT 1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::not_found("Inbox not found"))?;
+    if !user.is_admin() {
+        let member: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM inbox_members WHERE inbox_id = ? AND user_id = ? LIMIT 1",
+        )
+        .bind(id)
+        .bind(&user.id)
+        .fetch_optional(&state.db)
+        .await?;
+        if member.is_none() {
+            return Err(AppError::forbidden("You are not assigned to this inbox"));
+        }
+    }
+    Ok(inbox)
+}
+
+fn trusted_sender_json(row: &trusted_sender_row::Row) -> Value {
+    json!({
+        "id": row.id,
+        "sender": row.sender,
+        "scope": row.scope,
+        "include_subdomains": row.include_subdomains == 1,
+        "reason": row.reason,
+        "added_by": row.added_by,
+        "added_at": row.added_at,
+    })
+}
+
+mod trusted_sender_row {
+    #[derive(sqlx::FromRow)]
+    pub struct Row {
+        pub id: String,
+        pub sender: String,
+        pub scope: String,
+        pub include_subdomains: i64,
+        pub reason: Option<String>,
+        pub added_by: Option<String>,
+        pub added_at: String,
+    }
+}
+
+async fn list_trusted_senders(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let inbox = inbox_for_member(&state, &user, &id).await?;
+    let rows = sqlx::query_as::<_, trusted_sender_row::Row>(
+        "SELECT id, sender, scope, include_subdomains, reason, added_by, added_at \
+         FROM trusted_senders WHERE inbox_id = ? ORDER BY sender ASC",
+    )
+    .bind(&inbox.id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(json!({
+        "data": rows.iter().map(trusted_sender_json).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct AddTrustedSender {
+    sender: String,
+    scope: Option<String>,
+    #[serde(default)]
+    include_subdomains: bool,
+    reason: Option<String>,
+}
+
+async fn add_trusted_sender(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<AddTrustedSender>,
+) -> AppResult<Json<Value>> {
+    let inbox = inbox_for_member(&state, &user, &id).await?;
+    let scope = match input.scope.as_deref() {
+        Some("domain") => "domain",
+        Some("address") => "address",
+        Some(_) => return Err(AppError::bad_request("scope must be address or domain")),
+        None if input.sender.contains('@') => "address",
+        None => "domain",
+    };
+    let sender = trust::normalize_sender(&input.sender, scope)
+        .ok_or_else(|| AppError::bad_request("sender is not a valid address or domain"))?;
+    let include_subdomains = scope == "domain" && input.include_subdomains;
+    let reason = input
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty());
+    let now = now_iso();
+    let row_id = new_id();
+
+    // Upsert keeps one row per (inbox, sender, scope); the latest declaration wins.
+    sqlx::query(
+        "INSERT INTO trusted_senders \
+           (id, inbox_id, sender, scope, include_subdomains, reason, added_by, added_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(inbox_id, sender, scope) DO UPDATE SET \
+           include_subdomains = excluded.include_subdomains, \
+           reason = excluded.reason, \
+           added_by = excluded.added_by, \
+           added_at = excluded.added_at",
+    )
+    .bind(&row_id)
+    .bind(&inbox.id)
+    .bind(&sender)
+    .bind(scope)
+    .bind(i64::from(include_subdomains))
+    .bind(reason)
+    .bind(&user.id)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+
+    let row = sqlx::query_as::<_, trusted_sender_row::Row>(
+        "SELECT id, sender, scope, include_subdomains, reason, added_by, added_at \
+         FROM trusted_senders WHERE inbox_id = ? AND sender = ? AND scope = ? LIMIT 1",
+    )
+    .bind(&inbox.id)
+    .bind(&sender)
+    .bind(scope)
+    .fetch_one(&state.db)
+    .await?;
+    Ok(Json(trusted_sender_json(&row)))
+}
+
+async fn remove_trusted_sender(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path((id, sender_id)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
+    let inbox = inbox_for_member(&state, &user, &id).await?;
+    let affected = sqlx::query("DELETE FROM trusted_senders WHERE id = ? AND inbox_id = ?")
+        .bind(&sender_id)
+        .bind(&inbox.id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+    if affected == 0 {
+        return Err(AppError::not_found("Trusted sender not found"));
+    }
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -775,15 +941,68 @@ async fn thread_detail(
         None => (0, 0),
     };
 
+    // ── Trust labels ────────────────────────────────────────────────────────
+    // A thread belongs to one inbox, so one declaration set covers it. These
+    // are labels: nothing below changes delivery.
+    let thread_inbox = inbound
+        .first()
+        .map(|e| e.inbox_address.clone())
+        .or_else(|| outbound.first().map(|e| e.from_address.clone()));
+    let local_domains: Vec<String> = sqlx::query_scalar("SELECT name FROM domains")
+        .fetch_all(&state.db)
+        .await?;
+    let mut trusted: Vec<TrustedSender> = Vec::new();
+    let mut corresponded = false;
+    if let Some(address) = thread_inbox.as_deref() {
+        let rows = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT ts.sender, ts.scope, ts.include_subdomains \
+             FROM trusted_senders ts JOIN inboxes i ON i.id = ts.inbox_id \
+             WHERE i.email = ?",
+        )
+        .bind(address)
+        .fetch_all(&state.db)
+        .await?;
+        trusted = rows
+            .into_iter()
+            .map(|(sender, scope, include_subdomains)| TrustedSender {
+                sender,
+                scope,
+                include_subdomains: include_subdomains == 1,
+            })
+            .collect();
+        if let Some(person) = person_email.as_deref() {
+            corresponded = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM sent_inbox_emails \
+                 WHERE from_address = ? AND lower(to_address) = ? LIMIT 1",
+            )
+            .bind(address)
+            .bind(person)
+            .fetch_optional(&state.db)
+            .await?
+            .is_some();
+        }
+    }
+
     let mut messages: Vec<(String, Value)> = Vec::new();
     for email in &inbound {
+        let sender = person_email
+            .clone()
+            .unwrap_or_else(|| email.inbox_address.clone());
+        let label = trust::label(
+            &sender,
+            &trusted,
+            &local_domains,
+            email.dmarc.as_deref(),
+            email.spam_score,
+            corresponded,
+        );
         messages.push((
             email.received_at.clone(),
             json!({
                 "id": email.id,
                 "direction": "inbound",
                 "person_id": email.person_id,
-                "from": person_email.clone().unwrap_or_else(|| email.inbox_address.clone()),
+                "from": sender,
                 "to": email.inbox_address,
                 "inbox_address": email.inbox_address,
                 "thread_id": email.thread_id,
@@ -798,6 +1017,8 @@ async fn thread_detail(
                 "dkim": email.dkim,
                 "dmarc": email.dmarc,
                 "spam_score": email.spam_score,
+                "trust": label.as_str(),
+                "trust_reason": label.reason(),
                 "is_read": email.is_read,
                 "timestamp": email.received_at,
                 "attachments": attachments_by_email.get(&email.id).cloned().unwrap_or_default(),
