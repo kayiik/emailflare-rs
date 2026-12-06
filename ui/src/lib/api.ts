@@ -357,6 +357,42 @@ export async function getInboxMembers(id: string): Promise<User[]> {
 	return data;
 }
 
+// ── Trusted senders ──────────────────────────────────────────────────────────
+// A declaration is per inbox and grants no capability: it only changes the
+// `trust` label on mail from that sender.
+
+export interface TrustedSender {
+	id: string;
+	sender: string;
+	scope: "address" | "domain";
+	include_subdomains: boolean;
+	reason: string | null;
+	added_by: string | null;
+	added_at: string;
+}
+
+export async function getTrustedSenders(inboxId: string): Promise<TrustedSender[]> {
+	const { data } = await api.get<{ data: TrustedSender[] }>(
+		`/api/inbox/inboxes/${inboxId}/trusted-senders`,
+	);
+	return data.data;
+}
+
+export async function addTrustedSender(
+	inboxId: string,
+	input: { sender: string; scope?: "address" | "domain"; include_subdomains?: boolean; reason?: string },
+): Promise<TrustedSender> {
+	const { data } = await api.post<TrustedSender>(
+		`/api/inbox/inboxes/${inboxId}/trusted-senders`,
+		input,
+	);
+	return data;
+}
+
+export async function removeTrustedSender(inboxId: string, senderId: string): Promise<void> {
+	await api.delete(`/api/inbox/inboxes/${inboxId}/trusted-senders/${senderId}`);
+}
+
 // ── Sequences ─────────────────────────────────────────────────────────────────
 
 export async function getSequences(): Promise<Sequence[]> {

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Plus, Trash2, Pencil, Inbox, Users, Globe, AlertTriangle, Check } from "lucide-react";
+import { Plus, Trash2, Pencil, Inbox, Users, Globe, AlertTriangle, Check, ShieldCheck, X } from "lucide-react";
 import {
 	getInboxes,
 	getInboxMembers,
@@ -11,6 +11,10 @@ import {
 	Domain as DomainType,
 	User,
 	getUsers,
+	getTrustedSenders,
+	addTrustedSender,
+	removeTrustedSender,
+	type TrustedSender,
 } from "@/lib/api";
 import {
 	createInboxAction,
@@ -168,6 +172,16 @@ export default function InboxSettings({ initialInboxes, initialDomains }: InboxS
 	const [addUserId, setAddUserId] = useState("");
 	const [loadingMembers, setLoadingMembers] = useState(false);
 	const [addingMember, setAddingMember] = useState(false);
+
+	// Trusted senders sheet
+	const [trustedInbox, setTrustedInbox] = useState<InboxType | null>(null);
+	const [trusted, setTrusted] = useState<TrustedSender[]>([]);
+	const [loadingTrusted, setLoadingTrusted] = useState(false);
+	const [trustedSender, setTrustedSender] = useState("");
+	const [trustedScope, setTrustedScope] = useState<"address" | "domain">("address");
+	const [trustedSubdomains, setTrustedSubdomains] = useState(false);
+	const [trustedReason, setTrustedReason] = useState("");
+	const [addingTrusted, setAddingTrusted] = useState(false);
 
 	useEffect(() => {
 		if (!initialInboxes) {
@@ -340,6 +354,54 @@ export default function InboxSettings({ initialInboxes, initialDomains }: InboxS
 		setMembers((prev) => prev.filter((m) => m.id !== userId));
 	}
 
+	async function openTrusted(inbox: InboxType) {
+		setTrustedInbox(inbox);
+		setTrustedSender("");
+		setTrustedScope("address");
+		setTrustedSubdomains(false);
+		setTrustedReason("");
+		setLoadingTrusted(true);
+		try {
+			setTrusted(await getTrustedSenders(inbox.id));
+		} catch (err) {
+			console.error("[InboxSettings] failed to load trusted senders:", err);
+		} finally {
+			setLoadingTrusted(false);
+		}
+	}
+
+	async function handleAddTrusted() {
+		if (!trustedInbox || !trustedSender.trim()) return;
+		setAddingTrusted(true);
+		try {
+			const row = await addTrustedSender(trustedInbox.id, {
+				sender: trustedSender.trim(),
+				scope: trustedScope,
+				include_subdomains: trustedScope === "domain" && trustedSubdomains,
+				reason: trustedReason.trim() || undefined,
+			});
+			setTrusted((prev) =>
+				[...prev.filter((t) => !(t.sender === row.sender && t.scope === row.scope)), row].sort((a, b) =>
+					a.sender.localeCompare(b.sender),
+				),
+			);
+			setTrustedSender("");
+			setTrustedReason("");
+		} catch (err) {
+			console.error("[InboxSettings] failed to add trusted sender:", err);
+		} finally {
+			setAddingTrusted(false);
+		}
+	}
+
+	async function handleRemoveTrusted(id: string) {
+		if (!trustedInbox) return;
+		await removeTrustedSender(trustedInbox.id, id).catch((err) => {
+			console.error("[InboxSettings] failed to remove trusted sender:", err);
+		});
+		setTrusted((prev) => prev.filter((t) => t.id !== id));
+	}
+
 	const nonMembers = allUsers.filter((u) => !members.some((m) => m.id === u.id));
 	const assignableUsers = assignUsers.filter((u) => !assignMembers.some((m) => m.id === u.id));
 	const domainItems = domains.map((d) => ({ value: d.name, label: d.name }));
@@ -490,6 +552,14 @@ export default function InboxSettings({ initialInboxes, initialDomains }: InboxS
 												</TableCell>
 												<TableCell className="text-right">
 													<div className="flex items-center justify-end gap-1">
+														<Button
+															size="sm"
+															variant="ghost"
+															onClick={() => openTrusted(inbox)}
+														>
+															<ShieldCheck />
+															Trusted
+														</Button>
 														<Button
 															size="sm"
 															variant="ghost"
@@ -815,6 +885,144 @@ export default function InboxSettings({ initialInboxes, initialDomains }: InboxS
 								</div>
 							</>
 						)}
+					</div>
+				</SheetContent>
+			</Sheet>
+
+			{/* Trusted senders sheet */}
+			<Sheet open={!!trustedInbox} onOpenChange={(open) => !open && setTrustedInbox(null)}>
+				<SheetContent className="w-[440px] px-6 sm:max-w-[440px]">
+					<SheetHeader>
+						<SheetTitle>Trusted senders — {trustedInbox?.display_name}</SheetTitle>
+					</SheetHeader>
+
+					<div className="flex flex-col gap-4 py-5">
+						<p className="text-xs text-muted-foreground">
+							A declaration changes the <span className="font-medium text-foreground">trust</span>{" "}
+							label on mail from this sender for this inbox only. It grants nothing: no spam
+							bypass, no send rights.
+						</p>
+
+						{loadingTrusted ? (
+							<div className="space-y-2">
+								{[...Array(2)].map((_, i) => (
+									<Skeleton key={i} className="h-10 rounded-lg" />
+								))}
+							</div>
+						) : trusted.length === 0 ? (
+							<p className="py-4 text-center text-sm text-muted-foreground">
+								No trusted senders yet
+							</p>
+						) : (
+							<div className="flex flex-col gap-1">
+								{trusted.map((t) => (
+									<div
+										key={t.id}
+										className="flex items-start gap-2 rounded-lg px-2 py-2 hover:bg-muted/50"
+									>
+										<ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+										<div className="min-w-0 flex-1">
+											<div className="flex items-center gap-2">
+												<span className="truncate text-sm font-medium">{t.sender}</span>
+												<Badge variant="outline" className="shrink-0 font-normal">
+													{t.scope}
+													{t.scope === "domain" && t.include_subdomains
+														? " + subdomains"
+														: ""}
+												</Badge>
+											</div>
+											{t.reason && (
+												<p className="truncate text-xs text-muted-foreground">{t.reason}</p>
+											)}
+										</div>
+										<Button
+											size="icon-sm"
+											variant="ghost"
+											aria-label="Remove trusted sender"
+											onClick={() => handleRemoveTrusted(t.id)}
+										>
+											<X />
+										</Button>
+									</div>
+								))}
+							</div>
+						)}
+
+						<Separator />
+
+						<div className="flex flex-col gap-3">
+							<div className="flex flex-col gap-2">
+								<Label className="text-xs">Sender</Label>
+								<Input
+									placeholder="agent@partner.com or partner.com"
+									value={trustedSender}
+									onChange={(e) => setTrustedSender(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") handleAddTrusted();
+									}}
+								/>
+							</div>
+							<div className="grid grid-cols-2 gap-3">
+								<div className="flex flex-col gap-2">
+									<Label className="text-xs">Scope</Label>
+									<Select
+										items={[
+											{ value: "address", label: "Address" },
+											{ value: "domain", label: "Domain" },
+										]}
+										value={trustedScope}
+										onValueChange={(v) => setTrustedScope(v === "domain" ? "domain" : "address")}
+									>
+										<SelectTrigger>
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											<SelectItem value="address">Address</SelectItem>
+											<SelectItem value="domain">Domain</SelectItem>
+										</SelectContent>
+									</Select>
+								</div>
+								<div className="flex flex-col gap-2">
+									<Label className="text-xs">Subdomains</Label>
+									<Select
+										items={[
+											{ value: "no", label: "Exact domain" },
+											{ value: "yes", label: "Include subdomains" },
+										]}
+										value={trustedSubdomains ? "yes" : "no"}
+										onValueChange={(v) => setTrustedSubdomains(v === "yes")}
+										disabled={trustedScope !== "domain"}
+									>
+										<SelectTrigger>
+											<SelectValue />
+										</SelectTrigger>
+										<SelectContent>
+											<SelectItem value="no">Exact domain</SelectItem>
+											<SelectItem value="yes">Include subdomains</SelectItem>
+										</SelectContent>
+									</Select>
+								</div>
+							</div>
+							<div className="flex flex-col gap-2">
+								<Label className="text-xs">Reason (optional)</Label>
+								<Input
+									placeholder="Partner support address"
+									value={trustedReason}
+									onChange={(e) => setTrustedReason(e.target.value)}
+								/>
+							</div>
+							<Button
+								onClick={handleAddTrusted}
+								disabled={addingTrusted || !trustedSender.trim()}
+							>
+								{addingTrusted ? (
+									<Spinner data-icon="inline-start" />
+								) : (
+									<Plus data-icon="inline-start" />
+								)}
+								Add trusted sender
+							</Button>
+						</div>
 					</div>
 				</SheetContent>
 			</Sheet>
