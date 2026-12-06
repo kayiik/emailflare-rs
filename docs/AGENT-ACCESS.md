@@ -6,7 +6,7 @@ the mail service. The service is a mail account with an API; what the agent
 does with a body is the harness's problem.
 
 The harness-facing surface lives in [`agent/`](../agent/README.md): a typed
-client, a skill with progressive references, and adversarial fixtures. A Code
+client, a skill with progressive references, and mechanical fixtures. A Code
 Mode MCP server ([`mcp/`](../mcp/README.md)) is a thin wrapper over that client —
 `search` and `execute`, not a second API.
 
@@ -34,9 +34,22 @@ No new permission model. The agent is a normal `member` user with
 existing authorization rule (`inbox_members`, IDOR guards, `require_access`)
 applies unchanged.
 
-Non-goals: draft or approval state, sender allowlists, attachment scanning,
-per-user read state. Labels and a junk view now exist; see
-[`TRUST-AND-LABELS.md`](TRUST-AND-LABELS.md).
+Non-goals, restated after the surface landed:
+
+- **No content pipeline.** No attachment text extraction, OCR, full-text index
+  or relevance ranking. `?search=` stays a `LIKE` filter over subject,
+  counterparty and body: a mail-client filter, not a search product. An agent
+  that needs attachment content downloads the bytes and uses its own file
+  tooling, which it already has.
+- **No judgement.** The service reports authentication tokens, a trust label
+  and a junk label. It does not decide whether a message deserves trust, it
+  enforces no policy on message content, and the skill and MCP server ship no
+  policy of their own.
+- **No approval objects, drafts or per-message signatures.**
+- **No sender allowlist that blocks.** Declarations only change a label.
+- **No per-user read state.**
+
+Labels and a junk view exist; see [`TRUST-AND-LABELS.md`](TRUST-AND-LABELS.md).
 
 ## Design
 

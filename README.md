@@ -116,8 +116,8 @@ machines. Change `BIND` and `PUBLIC_URL` together.
   inbound front-ends
 - [Trust and labels](docs/TRUST-AND-LABELS.md) — sender authentication, per-inbox
   trust, and why the service does not police instructions
-- [Agent access](agent/README.md) — typed client, skill, and adversarial evals
-  for driving a mailbox from an agent
+- [Agent access](agent/README.md) — typed client, skill, and mechanical
+  fixtures for driving a mailbox from an agent
 - [MCP server](mcp/README.md) — the same client behind two tools, `search` and
   `execute`, for MCP clients that support Code Mode
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites
