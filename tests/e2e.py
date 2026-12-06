@@ -340,6 +340,30 @@ if att_rows:
     r = admin.get(f"/api/inbox/attachments/{att_rows[0]['id']}")
     check("attachment download", r.status_code == 200 and r.content == b"attachment body", r.status_code)
     check("attachment download type", r.headers.get("content-disposition", "").startswith("attachment;"), r.headers)
+# A sender-declared type is echoed, but the response is always a download: the
+# bytes never render as a document on this origin.
+html_boundary = "e2e-html"
+html_att = "\r\n".join([
+    "From: Bob <bob@example.com>", "To: support@mail.example.com", "Subject: E2E html attachment",
+    "Message-ID: <e2e-att-html@example.com>", f"Content-Type: multipart/mixed; boundary={html_boundary}", "",
+    f"--{html_boundary}", "Content-Type: text/plain", "", "See attached.", "",
+    f"--{html_boundary}", "Content-Type: text/html; charset=utf-8",
+    "Content-Disposition: attachment; filename*=UTF-8''r%C3%A9sum%C3%A9%20%28final%29.html",
+    "Content-Transfer-Encoding: base64", "", base64.b64encode(b"<script>alert(1)</script>").decode(),
+    "", f"--{html_boundary}--", "",
+])
+r = inbound(html_att)
+check("inbound with html attachment", r.status_code == 200, r.text)
+html_rows = admin.get(f"/api/inbox/threads/{r.json().get('threadId')}").json().get("attachments", [])
+check("attachment unicode filename", len(html_rows) == 1 and html_rows[0]["filename"] == "résumé (final).html", html_rows)
+if html_rows:
+    d = admin.get(f"/api/inbox/attachments/{html_rows[0]['id']}")
+    cd = d.headers.get("content-disposition", "")
+    check("attachment type respected", d.headers.get("content-type") == "text/html", d.headers.get("content-type"))
+    check("attachment forced to download", cd.startswith("attachment;"), cd)
+    check("attachment carries rfc 5987 name", "filename*=UTF-8''r%C3%A9sum%C3%A9%20%28final%29.html" in cd, cd)
+    check("attachment is nosniff", d.headers.get("x-content-type-options") == "nosniff", dict(d.headers))
+    check("attachment is sandboxed", "sandbox" in (d.headers.get("content-security-policy") or ""), dict(d.headers))
 # A crafted filename must not escape the data directory.
 trav = "\r\n".join([
     "From: Eve <eve@example.com>", "To: support@mail.example.com", "Subject: E2E traversal",

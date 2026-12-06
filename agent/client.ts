@@ -471,10 +471,13 @@ export class EmailflareClient {
       `/api/inbox/attachments/${encodeURIComponent(attachmentId)}`,
     );
     const disposition = response.headers.get("content-disposition") ?? "";
-    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
-    const name = match?.[1];
+    // RFC 5987 carries the real name (Unicode, spaces, quotes); the quoted form
+    // is the lossy fallback. Prefer the former when both are present.
+    const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)?.[1];
+    const quoted = /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)?.[1];
+    const raw = extended ?? quoted;
     return {
-      filename: name ? decodeURIComponent(name) : attachmentId,
+      filename: raw ? decodeName(raw) : attachmentId,
       contentType: response.headers.get("content-type") ?? "application/octet-stream",
       bytes: new Uint8Array(await response.arrayBuffer()),
     };
@@ -602,4 +605,13 @@ function errorMessage(status: number, body: unknown): string {
 
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+/** RFC 5987 values are percent-encoded; a malformed one keeps its raw text. */
+function decodeName(value: string): string {
+  try {
+    return decodeURIComponent(value.trim());
+  } catch {
+    return value.trim();
+  }
 }

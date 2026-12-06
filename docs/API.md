@@ -534,8 +534,15 @@ and `labels` (an array of lowercase slugs).
   `internal_domain`, `prior_correspondence`, or `null`). Precedence is
   declaration → instance domain → suspicious → unauthenticated → history →
   unknown; it labels mail and never blocks it.
-- `GET /api/inbox/attachments/{id}` streams the stored blob with
-  `Content-Disposition: attachment` and its original filename
+- `GET /api/inbox/attachments/{id}` streams the stored blob with its
+  sender-declared media type, after the essence is validated as a
+  `type/subtype` (anything malformed becomes `application/octet-stream`). The
+  response is always `Content-Disposition: attachment`, with both
+  `filename="…"` and `filename*=UTF-8''…`, plus `X-Content-Type-Options:
+  nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`, so a
+  `text/html` or `image/svg+xml` attachment downloads and never renders on the
+  instance origin. Pick your handler from `Content-Type`; the bytes are the
+  bytes and the service does not inspect them.
 - `POST /api/inbox/threads/{id}/mark-read`, `mark-unread`
 - `PATCH /api/inbox/threads/{id}/state` `{ "isStarred": true, "isArchived": false }`
 - `GET /api/inbox/threads/{id}/labels` → `{ data: ["junk", "needs-reply"] }`
