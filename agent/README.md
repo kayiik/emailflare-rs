@@ -77,3 +77,10 @@ detail. The fixtures in `evals/` describe the behaviour that matters:
 
 The HTTP contract is `docs/API.md`; the trust model is
 `docs/TRUST-AND-LABELS.md`.
+
+## MCP
+
+[`../mcp/`](../mcp/README.md) wraps this client in a two-tool Code Mode MCP
+server: `search` for the API surface, `execute` for JavaScript with `mail` in
+scope. Use it when the harness speaks MCP; use `client.ts` directly when it
+does not.

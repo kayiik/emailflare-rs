@@ -151,14 +151,27 @@ cd ui && ./node_modules/.bin/tsc -p ../agent/tsconfig.json   # or make agent-che
 The fixtures in [`agent/evals/`](../agent/evals/README.md) are harness-neutral
 behaviour tests, not part of this suite.
 
+## MCP server suite
+
+`tests/mcp-server.mjs` provisions its own domain, inbox, agent user and bound
+key, spawns `mcp/server.mjs` exactly as an MCP client would, and drives it over
+newline-delimited JSON-RPC. It checks the handshake, `tools/list`, `search`
+(with and without a query), and `execute`: return values, captured logs,
+top-level await, a real mailbox call, and the sandbox (no `process`, `require`
+or `fetch`; a synchronous loop is stopped; errors carry a status).
+
+```bash
+BASE_URL=http://127.0.0.1:8788 node tests/mcp-server.mjs
+```
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` has two jobs on every push and pull request:
 
 - `build-and-test` — builds the dashboard and binary, typechecks the agent
   client, runs clippy, the Worker adapter's `node --test` suite, then starts the
-  server against a temporary database and runs `tests/e2e.py` followed by
-  `tests/agent-client.mjs`.
+  server against a temporary database and runs `tests/e2e.py`, the agent client
+  smoke, and the MCP server checks.
 - `browser` — builds the dashboard and runs `tests/browser/ui.js` in headless
   Chrome.
 
