@@ -32,6 +32,13 @@ admin routes, and cannot send from a mailbox it does not own (on both
 A key with `userId: null` stays a send-only key and is rejected (`401`) on
 session routes.
 
+**Request budget** — a bound key may make `API_KEY_RPM` requests per minute
+(default `600`, `0` disables). Over that, the request fails with `429`, a
+`Retry-After: 60` header and
+`{ "error": "API key request limit exceeded; retry in a minute" }`. The counter
+is per key, not per user: a second key starts with a fresh budget. Dashboard
+sessions are not on this budget.
+
 **Errors** — every failure is JSON:
 
 ```json
@@ -77,6 +84,7 @@ use `camelCase` where noted.
 | GET/POST | `/api/invites/{token}` | public |
 | POST | `/api/invites/{token}/accept` | public |
 | GET/POST | `/api/admin/users` | admin |
+| POST | `/api/admin/agents` | admin |
 | PATCH/DELETE | `/api/admin/users/{id}` | admin |
 | PATCH | `/api/admin/users/{id}/permissions` | admin |
 | GET/POST | `/api/domains` | admin |
@@ -248,6 +256,15 @@ Backup codes are single-use and stored hashed.
 
 ## Users and invites
 
+- `POST /api/admin/agents` is the agent shortcut: it creates the account, the
+  inbox and the membership in one call. `{ "name", "email", "displayName"?,
+  "createInbox": true }` → `201`
+  `{ user, inboxId, inboxCreated, reused }`. `user` is the same shape as the
+  row below and always has `login_disabled: true`. With `createInbox: false`
+  the account is created alone (`inboxId: null`). Retrying is safe: an existing
+  login-disabled account with that address is reused (`reused: true`), and its
+  inbox is completed if it is missing. A human account with that address is
+  refused with `409` rather than silently taken over.
 - `POST /api/admin/users` provisions an account without an invite round trip.
   `{ "name", "email", "userType": "member", "accessTypes": ["inbox"],
   "loginDisabled": true }` → `201` with the user row. The password is a random
