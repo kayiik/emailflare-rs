@@ -193,6 +193,39 @@ const check = (name, ok, detail) => {
   await shot("4-inbox");
   check("inbox page has no page error", pageErrors.length === 0, pageErrors.join(" | "));
 
+  // 8. Trusted senders sheet: a declaration is added and removed from the UI.
+  pageErrors = [];
+  await page.goto(BASE + "/inbox/settings", { waitUntil: "networkidle0" });
+  await page.waitForFunction(() => document.body.innerText.includes("support@ui.example.com"), {
+    timeout: 15000,
+  });
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find(
+      (b) => (b.textContent || "").trim() === "Trusted",
+    );
+    button?.click();
+  });
+  await page.waitForSelector('input[placeholder*="partner.com"]', { timeout: 10000 });
+  await page.type('input[placeholder*="partner.com"]', "partner@partner.test");
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find((b) =>
+      (b.textContent || "").includes("Add trusted sender"),
+    );
+    button?.click();
+  });
+  await page.waitForFunction(() => document.body.innerText.includes("partner@partner.test"), {
+    timeout: 10000,
+  });
+  check("trusted sender added through the UI", true);
+  await shot("5-trusted-senders");
+  check("trusted sheet has no page error", pageErrors.length === 0, pageErrors.join(" | "));
+
+  await page.click('button[aria-label="Remove trusted sender"]');
+  await page.waitForFunction(() => !document.body.innerText.includes("partner@partner.test"), {
+    timeout: 10000,
+  });
+  check("trusted sender removed through the UI", true);
+
   await browser.close();
   console.log(failures.length === 0 ? "\nUI smoke: all checks passed" : `\nUI smoke: ${failures.length} failed`);
   process.exit(failures.length === 0 ? 0 : 1);
