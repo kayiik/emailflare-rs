@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, Copy, CornerUpLeft, Mail, MoreHorizontal, Star } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, Copy, CornerUpLeft, Mail, MoreHorizontal, ShieldOff, Star } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,7 @@ interface ThreadReaderProps {
 	onReplySend: (payload: ReplyPayload) => Promise<void>;
 	onToggleStar: () => void;
 	onToggleArchive: () => void;
+	onToggleJunk: () => void;
 	onMarkUnread: () => void;
 	onBack?: () => void;
 	/** Increment to open the reply composer (keyboard shortcut). */
@@ -56,6 +57,7 @@ export default function ThreadReader({
 	onReplySend,
 	onToggleStar,
 	onToggleArchive,
+	onToggleJunk,
 	onMarkUnread,
 	onBack,
 	replySignal,
@@ -129,6 +131,11 @@ export default function ThreadReader({
 									<Mail /> {defaultInbox}
 								</Badge>
 							)}
+							{summary.labels.map((label) => (
+								<Badge key={label} variant="outline" className="font-normal">
+									{label}
+								</Badge>
+							))}
 						</div>
 					</div>
 
@@ -157,6 +164,9 @@ export default function ThreadReader({
 							<DropdownMenuContent align="end" className="w-52">
 								<DropdownMenuItem onClick={onMarkUnread}>
 									<Mail /> Mark as unread
+								</DropdownMenuItem>
+								<DropdownMenuItem onClick={onToggleJunk}>
+									<ShieldOff /> {summary.labels.includes("junk") ? "Not junk" : "Move to junk"}
 								</DropdownMenuItem>
 								<DropdownMenuItem
 									onClick={() => {

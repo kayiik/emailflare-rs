@@ -11,7 +11,7 @@ export function invalidateThreadCounts() {
 	if (typeof window !== "undefined") window.dispatchEvent(new Event(COUNTS_CHANGED_EVENT));
 }
 
-const EMPTY: ThreadCounts = { unread: 0, starred: 0, perInbox: {} };
+const EMPTY: ThreadCounts = { unread: 0, starred: 0, junk: 0, perInbox: {} };
 
 export function useThreadCounts(enabled = true): ThreadCounts {
 	const [counts, setCounts] = useState<ThreadCounts>(EMPTY);

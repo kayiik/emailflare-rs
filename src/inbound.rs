@@ -262,6 +262,9 @@ pub async fn handle_raw(
     let email_id = new_id();
     let message_id = message.message_id().map(str::to_string);
     let now = now_iso();
+    let spf = auth_verdict(&message, "spf");
+    let dkim = auth_verdict(&message, "dkim");
+    let dmarc = auth_verdict(&message, "dmarc");
 
     sqlx::query(
         r#"INSERT INTO inbox_emails
@@ -281,13 +284,27 @@ pub async fn handle_raw(
     .bind(&message_id)
     .bind(&in_reply_to)
     .bind(&references)
-    .bind(auth_verdict(&message, "spf"))
-    .bind(auth_verdict(&message, "dkim"))
-    .bind(auth_verdict(&message, "dmarc"))
+    .bind(&spf)
+    .bind(&dkim)
+    .bind(&dmarc)
     .bind(spam_score)
     .bind(&now)
     .execute(&state.db)
     .await?;
+
+    // Classification only. Authentication failure is a label, never a block:
+    // forwarding and mailing lists fail SPF/DKIM legitimately.
+    if matches!(dmarc.as_deref(), Some("fail") | Some("softfail")) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO labels (id, thread_id, label, created_at) \
+             VALUES (?, ?, 'unauthenticated', ?)",
+        )
+        .bind(new_id())
+        .bind(&thread_id)
+        .bind(&now)
+        .execute(&state.db)
+        .await?;
+    }
 
     sqlx::query(
         "INSERT INTO thread_state (thread_id, is_starred, is_archived, updated_at) VALUES (?, 0, 0, ?)

@@ -193,7 +193,11 @@ function InboxNav({
 }: Pick<AppSidebarProps, "mailboxes" | "counts" | "canAccessInbox" | "canAccessTester"> & { ctx: NavContext }) {
 	const { setOpenMobile } = useSidebar();
 	const mailbox = ctx.params.get("mailbox");
-	const viewBadge: Record<string, number> = { Inbox: counts.unread, Starred: counts.starred };
+	const viewBadge: Record<string, number> = {
+		Inbox: counts.unread,
+		Starred: counts.starred,
+		Junk: counts.junk,
+	};
 
 	return (
 		<>

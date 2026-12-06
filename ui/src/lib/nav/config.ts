@@ -86,6 +86,7 @@ export const INBOX_VIEWS: NavItem[] = [
 	},
 	{ title: "Starred", href: "/inbox?view=starred", icon: Star, isActive: inboxView("starred") },
 	{ title: "Archived", href: "/inbox?view=archived", icon: Archive, isActive: inboxView("archived") },
+	{ title: "Junk", href: "/inbox?view=junk", icon: ShieldOff, isActive: inboxView("junk") },
 ];
 
 export const INBOX_TEST: NavItem = {

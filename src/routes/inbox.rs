@@ -14,7 +14,7 @@ use crate::util::{is_email, new_id, now_iso};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -516,7 +516,8 @@ fn thread_list_sql() -> String {
                 SUM(m.is_unread) AS unread_count,
                 COUNT(m.id) AS total_count,
                 COALESCE((SELECT is_starred FROM thread_state ts WHERE ts.thread_id = m.thread_id), 0) AS is_starred,
-                COALESCE((SELECT is_archived FROM thread_state ts WHERE ts.thread_id = m.thread_id), 0) AS is_archived
+                COALESCE((SELECT is_archived FROM thread_state ts WHERE ts.thread_id = m.thread_id), 0) AS is_archived,
+                COALESCE((SELECT group_concat(label) FROM labels l WHERE l.thread_id = m.thread_id), '') AS labels
          FROM all_messages m",
         cte = ALL_MESSAGES_CTE,
         inbox = latest("inbox_address"),
@@ -549,10 +550,18 @@ struct ThreadListRow {
     total_count: Option<i64>,
     is_starred: i64,
     is_archived: i64,
+    labels: Option<String>,
 }
 
 fn thread_json(row: ThreadListRow) -> Value {
     let subject = row.subject.clone().unwrap_or_else(|| "(No subject)".into());
+    let labels: Vec<&str> = row
+        .labels
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .collect();
     json!({
         "id": row.id,
         "thread_id": row.id,
@@ -571,6 +580,7 @@ fn thread_json(row: ThreadListRow) -> Value {
         "latest_snippet": row.latest_snippet,
         "is_starred": row.is_starred == 1,
         "is_archived": row.is_archived == 1,
+        "labels": labels,
     })
 }
 
@@ -594,6 +604,14 @@ fn threads_routes() -> Router<SharedState> {
         .route("/inbox/threads/{id}/mark-read", post(mark_thread_read))
         .route("/inbox/threads/{id}/mark-unread", post(mark_thread_unread))
         .route("/inbox/threads/{id}/state", patch(thread_state))
+        .route(
+            "/inbox/threads/{id}/labels",
+            get(list_thread_labels).post(add_thread_label),
+        )
+        .route(
+            "/inbox/threads/{id}/labels/{label}",
+            delete(remove_thread_label),
+        )
 }
 
 async fn list_threads(
@@ -630,6 +648,7 @@ async fn list_threads(
         Some("archived") => "archived",
         Some("starred") => "starred",
         Some("unread") => "unread",
+        Some("junk") => "junk",
         _ => {
             if params.get("unread").map(String::as_str) == Some("1") {
                 "unread"
@@ -642,16 +661,31 @@ async fn list_threads(
     let mut conditions: Vec<String> = Vec::new();
     let mut values: Vec<String> = Vec::new();
 
+    // Junk is a place, not a blocked state: it is hidden from the normal views
+    // and reachable with `view=junk` or an explicit label.
+    const NOT_JUNK: &str = "m.thread_id NOT IN (SELECT thread_id FROM labels WHERE label = 'junk')";
     conditions.push(match view {
-        "archived" => {
-            "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_archived = 1)".to_string()
-        }
-        "starred" => {
-            "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_starred = 1)".to_string()
-        }
-        _ => "m.thread_id NOT IN (SELECT thread_id FROM thread_state WHERE is_archived = 1)"
-            .to_string(),
+        "junk" => "m.thread_id IN (SELECT thread_id FROM labels WHERE label = 'junk')".to_string(),
+        "archived" => format!(
+            "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_archived = 1) AND {NOT_JUNK}"
+        ),
+        "starred" => format!(
+            "m.thread_id IN (SELECT thread_id FROM thread_state WHERE is_starred = 1) AND {NOT_JUNK}"
+        ),
+        _ => format!(
+            "m.thread_id NOT IN (SELECT thread_id FROM thread_state WHERE is_archived = 1) AND {NOT_JUNK}"
+        ),
     });
+
+    if let Some(label) = params
+        .get("label")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        conditions
+            .push("m.thread_id IN (SELECT thread_id FROM labels WHERE label = ?)".to_string());
+        values.push(label.to_string());
+    }
 
     if let Some(inbox) = params.get("inbox") {
         if !user.is_admin() && !assigned.iter().any(|a| a == inbox) {
@@ -768,12 +802,13 @@ async fn thread_counts(
     let assigned = assigned_inbox_emails(&state, &user).await?;
     if !user.is_admin() && assigned.is_empty() {
         return Ok(Json(
-            json!({ "unread": 0, "starred": 0, "perInbox": {}, "newSince": 0, "since": since }),
+            json!({ "unread": 0, "starred": 0, "junk": 0, "perInbox": {}, "newSince": 0, "since": since }),
         ));
     }
 
     let mut sql = String::from(
-        "SELECT inbox_address, COUNT(DISTINCT thread_id) AS n FROM inbox_emails WHERE is_read = 0 ",
+        "SELECT inbox_address, COUNT(DISTINCT thread_id) AS n FROM inbox_emails WHERE is_read = 0 \
+         AND thread_id NOT IN (SELECT thread_id FROM labels WHERE label = 'junk') ",
     );
     if !user.is_admin() {
         let placeholders = assigned.iter().map(|_| "?").collect::<Vec<_>>().join(",");
@@ -788,13 +823,16 @@ async fn thread_counts(
 
     let unread: i64 = per_inbox.iter().map(|(_, n)| n).sum();
     let starred: i64 = if user.is_admin() {
-        sqlx::query_scalar("SELECT COUNT(*) FROM thread_state WHERE is_starred = 1")
-            .fetch_one(&state.db)
-            .await?
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM thread_state WHERE is_starred = 1 \
+             AND thread_id NOT IN (SELECT thread_id FROM labels WHERE label = 'junk')",
+        )
+        .fetch_one(&state.db)
+        .await?
     } else {
         let placeholders = assigned.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
-            "SELECT COUNT(*) FROM thread_state WHERE is_starred = 1 AND thread_id IN (SELECT thread_id FROM inbox_emails WHERE inbox_address IN ({}))",
+            "SELECT COUNT(*) FROM thread_state WHERE is_starred = 1 AND thread_id NOT IN (SELECT thread_id FROM labels WHERE label = 'junk') AND thread_id IN (SELECT thread_id FROM inbox_emails WHERE inbox_address IN ({}))",
             placeholders
         );
         let mut q = sqlx::query_scalar::<_, i64>(&sql);
@@ -803,6 +841,20 @@ async fn thread_counts(
         }
         q.fetch_one(&state.db).await?
     };
+
+    let mut junk_sql = String::from(
+        "SELECT COUNT(DISTINCT thread_id) FROM inbox_emails \
+         WHERE thread_id IN (SELECT thread_id FROM labels WHERE label = 'junk')",
+    );
+    if !user.is_admin() {
+        let placeholders = assigned.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        junk_sql.push_str(&format!(" AND inbox_address IN ({})", placeholders));
+    }
+    let mut junk_query = sqlx::query_scalar::<_, i64>(&junk_sql);
+    for email in &assigned {
+        junk_query = junk_query.bind(email);
+    }
+    let junk = junk_query.fetch_one(&state.db).await?;
 
     let per_inbox: Map<String, Value> = per_inbox
         .into_iter()
@@ -813,7 +865,8 @@ async fn thread_counts(
     let new_since: i64 = match &since {
         Some(cursor) => {
             let mut sql = String::from(
-                "SELECT COUNT(DISTINCT thread_id) FROM inbox_emails WHERE received_at > ?",
+                "SELECT COUNT(DISTINCT thread_id) FROM inbox_emails WHERE received_at > ? \
+                 AND thread_id NOT IN (SELECT thread_id FROM labels WHERE label = 'junk')",
             );
             if !user.is_admin() {
                 let placeholders = assigned.iter().map(|_| "?").collect::<Vec<_>>().join(",");
@@ -831,6 +884,7 @@ async fn thread_counts(
     Ok(Json(json!({
         "unread": unread,
         "starred": starred,
+        "junk": junk,
         "perInbox": per_inbox,
         "newSince": new_since,
         "since": since,
@@ -1062,9 +1116,16 @@ async fn thread_detail(
     .await?;
     let (is_starred, is_archived) = state_row.unwrap_or((0, 0));
 
+    let labels: Vec<String> =
+        sqlx::query_scalar("SELECT label FROM labels WHERE thread_id = ? ORDER BY label")
+            .bind(&id)
+            .fetch_all(&state.db)
+            .await?;
+
     Ok(Json(json!({
         "id": id,
         "thread_id": id,
+        "labels": labels,
         "person": {
             "id": person_id,
             "email": person_email,
@@ -1118,6 +1179,89 @@ async fn mark_thread_unread(
     .execute(&state.db)
     .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Labels are workflow state. They are stored lowercase slugs so a client can
+/// filter on them without guessing at casing.
+fn normalize_label(raw: &str) -> AppResult<String> {
+    let label = raw.trim().to_ascii_lowercase();
+    let valid = !label.is_empty()
+        && label.len() <= 40
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !valid {
+        return Err(AppError::bad_request(
+            "label must be 1-40 characters of a-z, 0-9, '.', '_' or '-'",
+        ));
+    }
+    Ok(label)
+}
+
+#[derive(Debug, Deserialize)]
+struct LabelInput {
+    label: String,
+}
+
+async fn list_thread_labels(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    user.require_access("inbox")?;
+    if !can_access_thread(&state, &user, &id).await? {
+        return Err(AppError::forbidden("You do not have access to this thread"));
+    }
+    let labels: Vec<String> =
+        sqlx::query_scalar("SELECT label FROM labels WHERE thread_id = ? ORDER BY label")
+            .bind(&id)
+            .fetch_all(&state.db)
+            .await?;
+    Ok(Json(json!({ "data": labels })))
+}
+
+async fn add_thread_label(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<LabelInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    user.require_access("inbox")?;
+    if !can_access_thread(&state, &user, &id).await? {
+        return Err(AppError::forbidden("You do not have access to this thread"));
+    }
+    let label = normalize_label(&input.label)?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO labels (id, thread_id, label, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(new_id())
+    .bind(&id)
+    .bind(&label)
+    .bind(now_iso())
+    .execute(&state.db)
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "ok": true, "label": label })),
+    ))
+}
+
+async fn remove_thread_label(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path((id, label)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
+    user.require_access("inbox")?;
+    if !can_access_thread(&state, &user, &id).await? {
+        return Err(AppError::forbidden("You do not have access to this thread"));
+    }
+    let label = normalize_label(&label)?;
+    sqlx::query("DELETE FROM labels WHERE thread_id = ? AND label = ?")
+        .bind(&id)
+        .bind(&label)
+        .execute(&state.db)
+        .await?;
+    Ok(Json(json!({ "ok": true, "label": label })))
 }
 
 #[derive(Debug, Deserialize)]

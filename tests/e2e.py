@@ -505,6 +505,52 @@ check("trust: prior correspondence is known",
 
 r = admin.delete(f"/api/inbox/inboxes/{inbox_id}/trusted-senders/{trusted_row}")
 check("trusted sender deleted", r.status_code == 200, r.text[:160])
+
+# ── Labels ──────────────────────────────────────────────────────────────────
+# Junk is a place, not a blocked state, and labels are the workflow state.
+r = inbound_from("Spoof <spoofer@bad.test>", "E2E labels", "e2e-labels",
+                 ("Authentication-Results: mx.test; dmarc=fail header.from=bad.test",))
+check("labels: inbound accepted", r.status_code == 200, r.text[:160])
+label_thread = r.json()["threadId"] if r.status_code == 200 else None
+
+detail = admin.get(f"/api/inbox/threads/{label_thread}").json()
+check("labels: failed dmarc labelled unauthenticated",
+      "unauthenticated" in detail.get("labels", []), detail.get("labels"))
+
+r = admin.post(f"/api/inbox/threads/{label_thread}/labels", json={"label": "Needs-Reply"})
+check("labels: owner label added", r.status_code == 201 and r.json()["label"] == "needs-reply",
+      r.text[:160])
+
+r = admin.get(f"/api/inbox/threads/{label_thread}/labels")
+check("labels: listed", r.status_code == 200 and "needs-reply" in r.json()["data"], r.text[:160])
+
+r = admin.get("/api/inbox/threads", params={"label": "needs-reply"})
+check("labels: filter by label", r.status_code == 200
+      and [t["id"] for t in r.json()["data"]] == [label_thread], r.text[:200])
+
+listed = admin.get("/api/inbox/threads", params={"inbox": "support@mail.example.com"}).json()["data"]
+check("labels: thread list carries labels",
+      any(t["id"] == label_thread and "needs-reply" in t["labels"] for t in listed))
+
+r = admin.post(f"/api/inbox/threads/{label_thread}/labels", json={"label": "junk"})
+check("labels: move to junk", r.status_code == 201, r.text[:160])
+listed = admin.get("/api/inbox/threads", params={"inbox": "support@mail.example.com"}).json()["data"]
+check("labels: junk hidden from inbox", all(t["id"] != label_thread for t in listed))
+junk = admin.get("/api/inbox/threads", params={"view": "junk"}).json()["data"]
+check("labels: junk view lists it", any(t["id"] == label_thread for t in junk))
+counts = admin.get("/api/inbox/threads/counts").json()
+check("labels: junk counted", counts.get("junk", 0) >= 1, counts)
+
+r = admin.delete(f"/api/inbox/threads/{label_thread}/labels/junk")
+check("labels: restored from junk", r.status_code == 200, r.text[:160])
+listed = admin.get("/api/inbox/threads", params={"inbox": "support@mail.example.com"}).json()["data"]
+check("labels: restored thread back in inbox", any(t["id"] == label_thread for t in listed))
+
+r = admin.post(f"/api/inbox/threads/{label_thread}/labels", json={"label": "bad label!"})
+check("labels: invalid label rejected", r.status_code == 400, r.text[:160])
+
+r = admin.delete(f"/api/inbox/threads/{label_thread}/labels/needs-reply")
+check("labels: owner label removed", r.status_code == 200, r.text[:160])
 # bounce
 bounce = "\r\n".join([
     "From: Mailer Daemon <mailer-daemon@example.com>", "To: support@mail.example.com",
