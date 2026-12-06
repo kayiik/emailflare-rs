@@ -44,6 +44,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Unit tests
+        run: cargo test --locked
+
       - name: Test inbound Worker adapter
         run: cd integrations/cloudflare && npm test
 
@@ -76,6 +79,9 @@ jobs:
 
       - name: MCP server checks
         run: BASE_URL=http://127.0.0.1:8788 node tests/mcp-server.mjs
+
+      - name: Agent key rate limit
+        run: node tests/rate-limit.mjs
 
       - name: Upload server log on failure
         if: failure()

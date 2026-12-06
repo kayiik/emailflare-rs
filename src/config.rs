@@ -25,6 +25,9 @@ pub struct Config {
     pub setup_token: Option<String>,
     /// Trust `cf-connecting-ip` / `x-forwarded-for` for the client address.
     pub trust_proxy: bool,
+    /// Requests per minute allowed per user-bound API key. 0 disables the
+    /// budget. A runaway agent loop is the case this exists for.
+    pub api_key_rpm: u32,
 }
 
 impl Config {
@@ -86,6 +89,10 @@ impl Config {
             trust_proxy: env::var("TRUST_PROXY")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
+            api_key_rpm: env::var("API_KEY_RPM")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(600),
         })
     }
 
