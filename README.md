@@ -42,7 +42,9 @@ shows a placeholder until the bundle is built.
   TOTP two-factor auth, and live WebSocket notifications.
 - **Agent-ready** — a user-bound API key plus a small typed client
   ([`agent/`](agent/README.md)) lets an agent read, reply, label, and poll a
-  mailbox. Trust labels describe the sender; they never enforce a policy.
+  mailbox. Trust labels describe the sender; they never enforce a policy. A
+  two-tool Code Mode MCP server ([`mcp/`](mcp/README.md)) puts the same client
+  behind `search` and `execute`.
 - **Offline-first** — the default `log` mail driver records every send and logs
   the message, so setup → send → inbox works with no external services.
 
@@ -116,6 +118,8 @@ machines. Change `BIND` and `PUBLIC_URL` together.
   trust, and why the service does not police instructions
 - [Agent access](agent/README.md) — typed client, skill, and adversarial evals
   for driving a mailbox from an agent
+- [MCP server](mcp/README.md) — the same client behind two tools, `search` and
+  `execute`, for MCP clients that support Code Mode
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites
 - [Cloudflare setup](docs/CLOUDFLARE.md) — real delivery, inbound routing,
   and the checklist for testing with live credentials
@@ -137,6 +141,9 @@ cd tests/browser && npm install && E2E_BASE=http://127.0.0.1:8788 node ui.js
 
 # Agent client against the same running server
 BASE_URL=http://127.0.0.1:8788 node --experimental-strip-types tests/agent-client.mjs
+
+# Code Mode MCP server (spawns mcp/server.mjs over stdio)
+BASE_URL=http://127.0.0.1:8788 node tests/mcp-server.mjs
 ```
 
 See [docs/TESTING.md](docs/TESTING.md) for the coverage matrix.
@@ -159,9 +166,10 @@ src/
   routes/            one module per API area
 ui/                  dashboard source; `ui/dist` is embedded at build time
 agent/               typed client, skill, and evals for mailbox agents
+mcp/                 Code Mode MCP server (search + execute) over the client
 migrations/          SQL schema
 integrations/        inbound adapters (Cloudflare Worker, Postfix relay)
-tests/               functional, browser, and agent-client suites
+tests/               functional, browser, agent-client and MCP suites
 docs/                API, deployment, testing, Cloudflare, architecture
 ```
 

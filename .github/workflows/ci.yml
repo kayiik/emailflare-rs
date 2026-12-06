@@ -74,6 +74,9 @@ jobs:
       - name: Agent client smoke
         run: BASE_URL=http://127.0.0.1:8788 node --experimental-strip-types tests/agent-client.mjs
 
+      - name: MCP server checks
+        run: BASE_URL=http://127.0.0.1:8788 node tests/mcp-server.mjs
+
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@v4

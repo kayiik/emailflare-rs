@@ -7,7 +7,8 @@ does with a body is the harness's problem.
 
 The harness-facing surface lives in [`agent/`](../agent/README.md): a typed
 client, a skill with progressive references, and adversarial fixtures. A Code
-Mode MCP server is a thin wrapper over that client, not a second API.
+Mode MCP server ([`mcp/`](../mcp/README.md)) is a thin wrapper over that client —
+`search` and `execute`, not a second API.
 
 ## Earlier blockers (all resolved)
 
