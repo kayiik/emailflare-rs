@@ -1,10 +1,17 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Plus, Users, Trash2, Copy, Check, Pencil } from "lucide-react";
+import { Plus, Users, Trash2, Copy, Check, Pencil, Bot, Key } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { getUsers, User, UserType, AccessType } from "@/lib/api";
-import { createInviteAction, revokeUserAction, changeUserPermissionsAction } from "@/app/actions/users";
+import {
+	createAgentAction,
+	createInviteAction,
+	revokeUserAction,
+	changeUserPermissionsAction,
+	type ProvisionedAgent,
+} from "@/app/actions/users";
 import { usePermissions } from "@/lib/UserContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -98,11 +105,19 @@ function AdminNote() {
 	);
 }
 
+function agentInboxNote(result: ProvisionedAgent) {
+	if (!result.inboxId) return "No inbox was touched.";
+	if (result.inboxCreated)
+		return `Inbox ${result.user.email} created; the agent was added as a member.`;
+	return `Existing inbox ${result.user.email} reused; the agent was added as a member.`;
+}
+
 export interface UsersPageProps {
 	initialUsers?: User[];
 }
 
 export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
+	const router = useRouter();
 	const { user: currentUser } = usePermissions();
 	const [users, setUsers] = useState<User[]>(initialUsers ?? []);
 	const [loading, setLoading] = useState(!initialUsers);
@@ -120,9 +135,17 @@ export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
 	const [inviteError, setInviteError] = useState("");
 	const [copied, setCopied] = useState(false);
 
+	// Agent provisioning state
+	const [agentOpen, setAgentOpen] = useState(false);
+	const [agentName, setAgentName] = useState("");
+	const [agentEmail, setAgentEmail] = useState("");
+	const [agentCreateInbox, setAgentCreateInbox] = useState(true);
+	const [agentResult, setAgentResult] = useState<ProvisionedAgent | null>(null);
+	const [creatingAgent, setCreatingAgent] = useState(false);
+	const [agentError, setAgentError] = useState("");
+
 	// Edit user permissions state
-	const [editUser, setEditUser] = useState<User | null>(null);
-	const [editUserType, setEditUserType] = useState<UserType>("member");
+	const [editUser, setEditUser] = useState<User | null>(null);	const [editUserType, setEditUserType] = useState<UserType>("member");
 	const [editCanInbox, setEditCanInbox] = useState(true);
 	const [editCanApi, setEditCanApi] = useState(false);
 	const [editCanTest, setEditCanTest] = useState(false);
@@ -186,6 +209,38 @@ export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
 		setTimeout(() => setCopied(false), 2000);
 	}
 
+	function closeAgentDialog() {
+		setAgentOpen(false);
+		setAgentName("");
+		setAgentEmail("");
+		setAgentCreateInbox(true);
+		setAgentResult(null);
+		setAgentError("");
+	}
+
+	async function handleCreateAgent() {
+		setAgentError("");
+		setCreatingAgent(true);
+		try {
+			const result = await createAgentAction({
+				name: agentName.trim(),
+				email: agentEmail.trim(),
+				createInbox: agentCreateInbox,
+			});
+			setAgentResult(result);
+			setUsers((prev) =>
+				prev.some((u) => u.id === result.user.id)
+					? prev.map((u) => (u.id === result.user.id ? result.user : u))
+					: [...prev, result.user],
+			);
+			toast.success(result.reused ? "Agent setup finished" : "Agent created");
+		} catch (err: unknown) {
+			setAgentError(err instanceof Error ? err.message : "Failed to create the agent.");
+		} finally {
+			setCreatingAgent(false);
+		}
+	}
+
 	function openEdit(user: User) {
 		setEditUser(user);
 		setEditUserType(user.user_type);
@@ -243,12 +298,18 @@ export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
 			<PageHeader
 				eyebrow="Access Control"
 				title="Team"
-				description="Invite people and choose whether they can use the inbox, API, or test mailbox."
+				description="Invite people, or add an agent that works the mailbox through an API key."
 				actions={
-					<Button onClick={() => setInviteOpen(true)}>
-						<Plus />
-						<span>Invite User</span>
-					</Button>
+					<div className="flex items-center gap-2">
+						<Button variant="outline" onClick={() => setAgentOpen(true)}>
+							<Bot />
+							<span>Add agent</span>
+						</Button>
+						<Button onClick={() => setInviteOpen(true)}>
+							<Plus />
+							<span>Invite user</span>
+						</Button>
+					</div>
 				}
 			/>
 
@@ -293,7 +354,10 @@ export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
 								return (
 									<TableRow key={user.id}>
 										<TableCell>
-											<div className="text-sm font-medium text-foreground">{user.name}</div>
+											<div className="flex items-center gap-1.5">
+												<span className="text-sm font-medium text-foreground">{user.name}</span>
+												{user.login_disabled && <Badge variant="info">agent</Badge>}
+											</div>
 											<div className="text-xs text-muted-foreground">{user.email}</div>
 										</TableCell>
 										<TableCell>
@@ -416,6 +480,117 @@ export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
 								<Button onClick={handleSavePermissions} disabled={savingPermissions}>
 									{savingPermissions && <Spinner data-icon="inline-start" />}
 									Save changes
+								</Button>
+							</DialogFooter>
+						</div>
+					)}
+				</DialogContent>
+			</Dialog>
+
+			{/* ── Add Agent Dialog ── */}
+			<Dialog open={agentOpen} onOpenChange={(open) => !open && closeAgentDialog()}>
+				<DialogContent>
+					<DialogHeader>
+						<DialogTitle>Add an agent</DialogTitle>
+						<DialogDescription>
+							An agent cannot sign in. It reads and sends mail only through an API key bound to it.
+						</DialogDescription>
+					</DialogHeader>
+
+					{!agentResult ? (
+						<div className="flex flex-col gap-4 py-2">
+							<div className="flex flex-col gap-1.5">
+								<Label htmlFor="agent-name">Name</Label>
+								<Input
+									id="agent-name"
+									value={agentName}
+									onChange={(e) => setAgentName(e.target.value)}
+									placeholder="Research agent"
+									autoFocus
+								/>
+							</div>
+
+							<div className="flex flex-col gap-1.5">
+								<Label htmlFor="agent-email">Mailbox address</Label>
+								<Input
+									id="agent-email"
+									type="email"
+									value={agentEmail}
+									onChange={(e) => setAgentEmail(e.target.value)}
+									placeholder="agent@yourdomain.com"
+									onKeyDown={(e) =>
+										e.key === "Enter" &&
+										agentName.trim() &&
+										agentEmail.trim() &&
+										handleCreateAgent()
+									}
+								/>
+								<p className="text-2xs text-muted-foreground">
+									An address on a domain this instance hosts. It is the mailbox the agent reads.
+								</p>
+							</div>
+
+							<div className="flex items-start gap-2.5 rounded-lg border border-border p-3">
+								<Checkbox
+									id="agent-inbox"
+									checked={agentCreateInbox}
+									onCheckedChange={(value) => setAgentCreateInbox(!!value)}
+								/>
+								<Label htmlFor="agent-inbox" className="cursor-pointer text-xs">
+									<span className="block">Create the inbox and add the agent</span>
+									<span className="block font-normal text-muted-foreground">
+										Leave this on unless that address already has an inbox. Turning it off creates the
+										account alone.
+									</span>
+								</Label>
+							</div>
+
+							{agentError && (
+								<Alert variant="destructive">
+									<AlertDescription>{agentError}</AlertDescription>
+								</Alert>
+							)}
+
+							<DialogFooter>
+								<Button variant="outline" onClick={closeAgentDialog}>
+									Cancel
+								</Button>
+								<Button
+									onClick={handleCreateAgent}
+									disabled={creatingAgent || !agentName.trim() || !agentEmail.trim()}
+								>
+									{creatingAgent && <Spinner data-icon="inline-start" />}
+									{creatingAgent ? "Creating…" : "Create agent"}
+								</Button>
+							</DialogFooter>
+						</div>
+					) : (
+						<div className="flex flex-col gap-4 py-2">
+							<div className="flex flex-col gap-1 rounded-lg bg-muted/50 p-3 text-xs">
+								<span className="font-semibold text-foreground">{agentResult.user.name}</span>
+								<span className="text-muted-foreground">{agentResult.user.email}</span>
+								<span className="text-muted-foreground">
+									{agentResult.reused ? "Existing agent account reused." : "Account created without a login."}{" "}
+									{agentInboxNote(agentResult)}
+								</span>
+							</div>
+							<p className="text-sm text-muted-foreground">
+								One step left: create an API key bound to this agent. That key is how it reaches the
+								mailbox.
+							</p>
+							<DialogFooter>
+								<Button variant="outline" onClick={closeAgentDialog}>
+									Done
+								</Button>
+								<Button
+									onClick={() => {
+										const id = agentResult.user.id;
+										closeAgentDialog();
+										router.push(`/keys?userId=${id}`);
+									}}
+								>
+									<Key />
+									Create its API key
 								</Button>
 							</DialogFooter>
 						</div>

@@ -62,6 +62,8 @@ export interface User {
 	email: string;
 	user_type: UserType;
 	access_types: AccessType[];
+	/** Provisioned accounts (agents) cannot sign in through the browser. */
+	login_disabled: boolean;
 	created_at: string;
 }
 

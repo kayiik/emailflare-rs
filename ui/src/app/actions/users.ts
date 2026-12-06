@@ -1,4 +1,27 @@
 import api from "@/lib/api";
+import type { User } from "@/lib/api";
+
+export interface ProvisionedAgent {
+	user: User;
+	inboxId: string | null;
+	inboxCreated: boolean;
+	reused: boolean;
+}
+
+/**
+ * Creates the agent account and, unless disabled, its inbox and membership in
+ * one call. The account cannot sign in: it reaches the mailbox through an API
+ * key bound to it.
+ */
+export async function createAgentAction(input: {
+	name: string;
+	email: string;
+	displayName?: string;
+	createInbox?: boolean;
+}): Promise<ProvisionedAgent> {
+	const { data } = await api.post<ProvisionedAgent>("/api/admin/agents", input);
+	return data;
+}
 
 export async function createInviteAction(
 	email: string,

@@ -158,7 +158,51 @@ const check = (name, ok, detail) => {
   check("sent email visible in logs", true);
   check("logs page has no page error", pageErrors.length === 0, pageErrors.join(" | "));
 
-  // 7. Inbound mail shows up as a conversation in the inbox.
+  // 7. Provision an agent from the Team page, then bind a key to it from the
+  //    link the dialog offers. This is the setup path; it must work in clicks.
+  pageErrors = [];
+  await page.goto(BASE + "/settings/users", { waitUntil: "networkidle0" });
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "Add agent")?.click();
+  });
+  await page.waitForSelector("#agent-name", { timeout: 10000 });
+  await page.type("#agent-name", "Browser agent");
+  await page.type("#agent-email", "agent-browser@ui.example.com");
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "Create agent")?.click();
+  });
+  await page.waitForFunction(() => document.body.innerText.includes("One step left"), { timeout: 15000 });
+  check("agent created through the UI", true);
+  await shot("4-agent");
+
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")]
+      .find((b) => (b.textContent || "").includes("Create its API key"))
+      ?.click();
+  });
+  await page.waitForFunction(() => location.pathname === "/keys", { timeout: 15000 });
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")].find((b) => (b.textContent || "").includes("New API Key"))?.click();
+  });
+  await page.waitForSelector("#key-name", { timeout: 10000 });
+  const preselected = await page.evaluate(() => document.body.innerText.includes("agent-browser@ui.example.com"));
+  check("agent key dialog is preselected", preselected);
+  await page.type("#key-name", "Browser agent key");
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")]
+      .find((b) => (b.textContent || "").includes("Create Secret Key"))
+      ?.click();
+  });
+  await page.waitForFunction(() => document.body.innerText.includes("acts as agent-browser@ui.example.com"), {
+    timeout: 15000,
+  });
+  check("bound key is listed as the agent", true);
+  // Let the dialog finish closing before the screenshot, so it shows the list.
+  await page.waitForFunction(() => !document.querySelector("#key-name"), { timeout: 5000 });
+  check("agent pages have no page error", pageErrors.length === 0, pageErrors.join(" | "));
+  await shot("5-agent-key");
+
+  // 8. Inbound mail shows up as a conversation in the inbox.
   const inbound = await page.evaluate(async () => {
     await fetch("/api/inbox/inboxes", {
       method: "POST",
@@ -193,7 +237,7 @@ const check = (name, ok, detail) => {
   await shot("4-inbox");
   check("inbox page has no page error", pageErrors.length === 0, pageErrors.join(" | "));
 
-  // 8. Trusted senders sheet: a declaration is added and removed from the UI.
+  // 9. Trusted senders sheet: a declaration is added and removed from the UI.
   pageErrors = [];
   await page.goto(BASE + "/inbox/settings", { waitUntil: "networkidle0" });
   await page.waitForFunction(() => document.body.innerText.includes("support@ui.example.com"), {

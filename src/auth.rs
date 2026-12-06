@@ -266,6 +266,18 @@ impl FromRequestParts<SharedState> for CurrentUser {
         .filter(|k| k.user_id.is_some())
         .ok_or_else(|| AppError::unauthorized("Invalid or revoked API key"))?;
 
+        // A per-key request budget. Only keys that act as a user are counted,
+        // so a runaway agent loop cannot spend the instance's whole attention;
+        // `/v1/send` keys keep their own quota in that route. `API_KEY_RPM=0`
+        // turns this off.
+        let rpm = state.cfg.api_key_rpm;
+        if !state.allow(&format!("api:{}", key.id), rpm, 60) {
+            return Err(AppError::too_many_requests(
+                "API key request limit exceeded; retry in a minute",
+                60,
+            ));
+        }
+
         let user = sqlx::query_as::<_, SessionUser>(&format!(
             "SELECT {SESSION_USER_COLUMNS} FROM users WHERE id = ? LIMIT 1"
         ))

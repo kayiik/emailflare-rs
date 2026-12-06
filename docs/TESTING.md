@@ -169,11 +169,26 @@ BASE_URL=http://127.0.0.1:8788 node tests/mcp-server.mjs
 `.github/workflows/ci.yml` has two jobs on every push and pull request:
 
 - `build-and-test` — builds the dashboard and binary, typechecks the agent
-  client, runs clippy, the Worker adapter's `node --test` suite, then starts the
-  server against a temporary database and runs `tests/e2e.py`, the agent client
-  smoke, and the MCP server checks.
+  client, runs clippy and `cargo test`, the Worker adapter's `node --test`
+  suite, then starts the server against a temporary database and runs
+  `tests/e2e.py`, the agent client smoke, the MCP server checks, and the rate
+  limit suite.
 - `browser` — builds the dashboard and runs `tests/browser/ui.js` in headless
   Chrome.
+
+## Agent key rate limit suite
+
+`tests/rate-limit.mjs` starts its own server on port `8797` with
+`API_KEY_RPM=5`, provisions an agent through `POST /api/admin/agents`, and
+checks that five requests pass, the sixth is `429` with `Retry-After`, a second
+key for the same agent is not blocked, and dashboard sessions are not counted.
+
+```bash
+node tests/rate-limit.mjs        # needs cargo build first
+```
+
+The fixed-window counter itself is unit-tested in `src/state.rs`, which is what
+the `cargo test` step runs.
 
 The Postfix adapter needs Docker and port 25, so it stays a manual check.
 

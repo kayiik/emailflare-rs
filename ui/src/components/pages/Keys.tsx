@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Trash2, Copy, CheckCheck, Key, FlaskConical, Zap } from "lucide-react";
+import { Plus, Trash2, Copy, CheckCheck, Key, FlaskConical, Zap, Bot } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import api from "@/lib/api";
+import api, { getUsers, type User } from "@/lib/api";
 import { createApiKeyAction, revokeApiKeyAction, type ApiKey, type CreatedApiKey as NewKey } from "@/app/actions/keys";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -55,19 +56,34 @@ export interface KeysPageProps {
 }
 
 export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
+	const params = useSearchParams();
+	const presetUserId = params.get("userId");
 	const [keys, setKeys] = useState<ApiKey[]>(initialKeys ? initialKeys.filter((k) => k.active) : []);
 	const [loading, setLoading] = useState(!initialKeys);
 	const [creating, setCreating] = useState(false);
 	const [newKey, setNewKey] = useState<NewKey | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [domains, setDomains] = useState<{ id: string; name: string }[]>([]);
+	const [users, setUsers] = useState<User[]>([]);
 	const [form, setForm] = useState({
 		name: "",
 		type: "live" as "test" | "live",
 		scope: "global" as "global" | "domain" | "multi",
 		domainIds: [] as string[],
+		userId: null as string | null,
 	});
 	const [revokeId, setRevokeId] = useState<string | null>(null);
+
+	const actors = users
+		.slice()
+		.sort((a, b) => Number(b.login_disabled) - Number(a.login_disabled));
+	const actorItems = [
+		{ value: "", label: "Unbound — /v1/send only" },
+		...actors.map((u) => ({
+			value: u.id,
+			label: `${u.email}${u.login_disabled ? " (agent)" : ""}`,
+		})),
+	];
 
 	async function load() {
 		setLoading(true);
@@ -88,16 +104,26 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 		api.get<{ id: string; name: string }[]>("/api/domains")
 			.then((res) => setDomains(res.data))
 			.catch(() => setDomains([]));
+		getUsers()
+			.then((list) => {
+				setUsers(list);
+				if (presetUserId && list.some((u) => u.id === presetUserId)) {
+					setForm((f) => ({ ...f, userId: presetUserId }));
+				}
+			})
+			.catch(() => setUsers([]));
+		// The preset only needs reading once, when the page opens.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [initialKeys]);
 
 	async function handleCreate(e: React.FormEvent) {
 		e.preventDefault();
 		setSubmitting(true);
 		try {
-			const data = await createApiKeyAction(form);
+			const data = await createApiKeyAction({ ...form, userId: form.userId ?? undefined });
 			setNewKey(data);
 			setCreating(false);
-			setForm({ name: "", type: "live", scope: "global", domainIds: [] });
+			setForm({ name: "", type: "live", scope: "global", domainIds: [], userId: null });
 			load();
 		} finally {
 			setSubmitting(false);
@@ -140,7 +166,8 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 					<DialogHeader>
 						<DialogTitle>Create API Key</DialogTitle>
 						<DialogDescription>
-							Generate a programmatic API key for transactional email delivery.
+							Generate a key for transactional email, or bind one to a user so an agent can work their
+							inbox.
 						</DialogDescription>
 					</DialogHeader>
 
@@ -152,8 +179,34 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 								value={form.name}
 								onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
 								required
-								placeholder="e.g. Production Backend, Signup Worker, CI/CD"
+								placeholder="e.g. Production Backend, Signup Worker, Research agent"
 							/>
+						</div>
+
+						<div className="space-y-1.5">
+							<Label>Acts as</Label>
+							<Select
+								items={actorItems}
+								value={form.userId ?? ""}
+								onValueChange={(v) => setForm((f) => ({ ...f, userId: v || null }))}
+								disabled={actorItems.length === 1}
+							>
+								<SelectTrigger className="w-full">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									{actorItems.map((item) => (
+										<SelectItem key={item.value} value={item.value}>
+											{item.label}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
+							<p className="text-2xs text-muted-foreground">
+								{form.userId
+									? "The key reaches this user's inboxes and cannot reach admin routes. It cannot sign in to the dashboard."
+									: "Unbound keys can only call /v1/send. Bind a user to work a mailbox."}
+							</p>
 						</div>
 
 						<div className="space-y-1.5">
@@ -252,8 +305,9 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 				title="API keys"
 				description={
 					<>
-						Authenticate transactional HTTP requests to{" "}
-						<code className="font-mono text-foreground">POST /v1/send</code>.
+						Send transactional mail through{" "}
+						<code className="font-mono text-foreground">POST /v1/send</code>, or bind a key to a user so an
+						agent can work their inbox.
 					</>
 				}
 				actions={
@@ -316,7 +370,7 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 							</EmptyMedia>
 							<EmptyTitle>No active API keys found</EmptyTitle>
 							<EmptyDescription>
-								Create your first API key to start dispatching transactional emails programmatically.
+								Create a key for transactional email, or one bound to an agent so it can work a mailbox.
 							</EmptyDescription>
 						</EmptyHeader>
 					</Empty>
@@ -342,6 +396,13 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 											<Badge variant="outline" className="font-mono capitalize">
 												{k.scope}
 											</Badge>
+
+											{k.user_email && (
+												<Badge variant="info" className="gap-1">
+													<Bot />
+													acts as {k.user_email}
+												</Badge>
+											)}
 										</div>
 
 										<div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">

@@ -10,6 +10,9 @@ client, a skill with progressive references, and mechanical fixtures. A Code
 Mode MCP server ([`mcp/`](../mcp/README.md)) is a thin wrapper over that client —
 `search` and `execute`, not a second API.
 
+Provisioning is one admin call (`POST /api/admin/agents`) or three dashboard
+steps; [`AGENT-SETUP.md`](AGENT-SETUP.md) is the operator-facing version.
+
 ## Earlier blockers (all resolved)
 
 | # | Blocker | Resolution |

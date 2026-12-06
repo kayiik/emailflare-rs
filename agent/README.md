@@ -17,6 +17,9 @@ mail; it does not parse bodies or attachments, index content, or decide what a
 message means. Whatever the agent already uses to read a document or weigh a
 sender is the right tool for that, and it ships with the harness, not here.
 
+Setting up the account, inbox and key is three steps in the dashboard:
+[`docs/AGENT-SETUP.md`](../docs/AGENT-SETUP.md).
+
 ## Why a client and not a tool list
 
 The REST API is already complete. What an agent gets wrong is not the URL

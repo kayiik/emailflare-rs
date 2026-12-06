@@ -725,10 +725,22 @@ print("── agent access ─────────────────�
 def iso_z(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
-r = admin.post("/api/admin/users", json={"name": "Support Agent", "email": "agent@mail.example.com",
-                                        "userType": "member", "accessTypes": ["inbox"], "loginDisabled": True})
-check("admin creates agent user", r.status_code == 201 and r.json()["login_disabled"] is True, r.text)
-agent_id = r.json()["id"]
+r = admin.post("/api/admin/agents", json={"name": "Support Agent", "email": "agent@mail.example.com"})
+check("provision agent in one call", r.status_code == 201 and r.json()["user"]["login_disabled"] is True, r.text)
+agent_id = r.json()["user"]["id"]
+agent_inbox_id = r.json().get("inboxId")
+check("agent inbox provisioned", r.json().get("inboxCreated") is True and bool(agent_inbox_id), r.text)
+members = admin.get(f"/api/inbox/inboxes/{agent_inbox_id}/members").json()
+check("agent is an inbox member", any(m["id"] == agent_id for m in members), members)
+retry = admin.post("/api/admin/agents", json={"name": "Support Agent", "email": "agent@mail.example.com"})
+check("agent provisioning is retryable",
+      retry.status_code == 201 and retry.json()["reused"] is True and retry.json()["user"]["id"] == agent_id,
+      retry.text)
+check("human account is not adopted as an agent",
+      admin.post("/api/admin/agents", json={"name": "Admin", "email": "admin@example.com"}).status_code == 409)
+no_box = admin.post("/api/admin/agents",
+                    json={"name": "No Box", "email": "nobox@mail.example.com", "createInbox": False})
+check("provisioning can skip the inbox", no_box.status_code == 201 and no_box.json()["inboxId"] is None, no_box.text)
 # Give the account a known hash: a *correct* password must still be refused.
 _salt = b"e2e-agent-salt!!"
 _dk = hashlib.pbkdf2_hmac("sha256", b"agentpass123", _salt, 100_000, 32)
@@ -744,12 +756,6 @@ check("duplicate agent email rejected",
       admin.post("/api/admin/users", json={"name": "Dup", "email": "agent@mail.example.com"}).status_code == 409)
 check("unknown access type rejected",
       admin.post("/api/admin/users", json={"name": "Bad", "email": "bad@example.com", "accessTypes": ["root"]}).status_code == 400)
-
-r = admin.post("/api/inbox/inboxes", json={"email": "agent@mail.example.com", "displayName": "Agent"})
-check("agent inbox created", r.status_code in (200, 201), r.text)
-agent_inbox_id = r.json().get("id") or scalar("SELECT id FROM inboxes WHERE email=?", ("agent@mail.example.com",))
-check("agent inbox member",
-      admin.post(f"/api/inbox/inboxes/{agent_inbox_id}/members", json={"userId": agent_id}).status_code in (200, 201))
 
 r = admin.post("/api/keys", json={"name": "Agent token", "type": "live", "scope": "global", "userId": agent_id})
 check("bound key created", r.status_code in (200, 201) and r.json().get("user_id") == agent_id, r.text)

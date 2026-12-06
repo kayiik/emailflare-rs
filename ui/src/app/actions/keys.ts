@@ -10,6 +10,8 @@ export interface ApiKey {
 	last_used_at: string | null;
 	send_count: number;
 	created_at: string;
+	user_id: string | null;
+	user_email: string | null;
 }
 
 export interface CreatedApiKey extends ApiKey {
@@ -21,6 +23,8 @@ export async function createApiKeyAction(input: {
 	type: "live" | "test";
 	scope: "global" | "domain" | "multi";
 	domainIds?: string[];
+	/** Bind the key to a user so it can act as that mailbox owner. */
+	userId?: string | null;
 }): Promise<CreatedApiKey> {
 	const { data } = await api.post<CreatedApiKey>("/api/keys", input);
 	return data;

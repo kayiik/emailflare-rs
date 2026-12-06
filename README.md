@@ -118,6 +118,8 @@ machines. Change `BIND` and `PUBLIC_URL` together.
   trust, and why the service does not police instructions
 - [Agent access](agent/README.md) — typed client, skill, and mechanical
   fixtures for driving a mailbox from an agent
+- [Setting up an agent](docs/AGENT-SETUP.md) — the three dashboard steps, what
+  the agent can reach, and how to rotate or revoke its key
 - [MCP server](mcp/README.md) — the same client behind two tools, `search` and
   `execute`, for MCP clients that support Code Mode
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites

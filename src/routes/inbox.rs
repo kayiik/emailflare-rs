@@ -112,40 +112,19 @@ async fn create_inbox(
     if !is_email(&email) {
         return Err(AppError::bad_request("email must be valid"));
     }
-    let existing: Option<String> =
-        sqlx::query_scalar("SELECT id FROM inboxes WHERE email = ? LIMIT 1")
-            .bind(&email)
-            .fetch_optional(&state.db)
-            .await?;
-    if existing.is_some() {
-        return Err(AppError::conflict("Inbox already exists"));
-    }
-
     let mode = input.mode.unwrap_or_else(|| "thread".into());
     if mode != "thread" && mode != "individual" {
         return Err(AppError::bad_request(
             "mode must be 'thread' or 'individual'",
         ));
     }
-    let display_name = input
-        .display_name
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
 
-    let (configured, error) = routing_status(&state, &email).await;
-    let id = new_id();
-    sqlx::query(
-        "INSERT INTO inboxes (id, email, display_name, mode, routing_configured, routing_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(&email)
-    .bind(&display_name)
-    .bind(&mode)
-    .bind(if configured { 1 } else { 0 })
-    .bind(&error)
-    .bind(now_iso())
-    .execute(&state.db)
-    .await?;
+    let (id, created) = ensure_inbox_with_mode(&state, &email, input.display_name, &mode).await?;
+    if !created {
+        return Err(AppError::conflict("Inbox already exists"));
+    }
 
+    let (display_name, configured, error) = inbox_summary(&state, &id).await?;
     crate::audit::write_audit(
         &state,
         Some(&user.id),
@@ -166,6 +145,67 @@ async fn create_inbox(
         })),
     ))
 }
+
+/// Creates the inbox row if the address does not have one yet. Returns the id
+/// and whether this call created it, so callers can tell a fresh mailbox from
+/// one that already existed. Used by inbox creation and agent provisioning.
+pub(crate) async fn ensure_inbox(
+    state: &SharedState,
+    email: &str,
+    display_name: Option<String>,
+) -> AppResult<(String, bool)> {
+    ensure_inbox_with_mode(state, email, display_name, "thread").await
+}
+
+pub(crate) async fn ensure_inbox_with_mode(
+    state: &SharedState,
+    email: &str,
+    display_name: Option<String>,
+    mode: &str,
+) -> AppResult<(String, bool)> {
+    if let Some(id) = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM inboxes WHERE email = ? LIMIT 1",
+    )
+    .bind(email)
+    .fetch_optional(&state.db)
+    .await?
+    {
+        return Ok((id, false));
+    }
+
+    let display_name = display_name
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(email).to_string());
+    let (configured, error) = routing_status(state, email).await;
+    let id = new_id();
+    sqlx::query(
+        "INSERT INTO inboxes (id, email, display_name, mode, routing_configured, routing_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(email)
+    .bind(&display_name)
+    .bind(mode)
+    .bind(if configured { 1 } else { 0 })
+    .bind(&error)
+    .bind(now_iso())
+    .execute(&state.db)
+    .await?;
+    Ok((id, true))
+}
+
+/// The row fields this endpoint echoes back after creation.
+async fn inbox_summary(
+    state: &SharedState,
+    id: &str,
+) -> AppResult<(String, bool, Option<String>)> {
+    let row = sqlx::query_as::<_, (String, i64, Option<String>)>(
+        "SELECT display_name, routing_configured, routing_error FROM inboxes WHERE id = ? LIMIT 1",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?;
+    Ok((row.0, row.1 == 1, row.2))
+}
+
 
 /// Email Routing configuration is owned by Cloudflare. The standalone server
 /// records whether the zone is connected; the catch-all rule still has to point
