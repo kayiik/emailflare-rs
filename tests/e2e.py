@@ -411,6 +411,38 @@ check("malformed spam score ignored", r.status_code == 200, r.text)
 if r.status_code == 200:
     d = admin.get(f"/api/inbox/threads/{r.json()['threadId']}").json()
     check("malformed spam score stored as null", d["messages"][0]["spam_score"] is None, d["messages"][0].get("spam_score"))
+
+# Sender authentication: the standard header is parsed into verdicts.
+authd = "\r\n".join([
+    "From: Grace <grace@example.com>", "To: support@mail.example.com",
+    "Subject: E2E auth results", "Message-ID: <e2e-auth@example.com>",
+    "Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=example.com;"
+    " dkim=fail header.d=example.com; dmarc=pass header.from=example.com",
+    "Date: Mon, 01 Jan 2026 13:15:00 +0000", "Content-Type: text/plain; charset=utf-8", "",
+    "Authenticated message.", "",
+])
+r = inbound(authd)
+check("inbound accepts auth results", r.status_code == 200, r.text)
+if r.status_code == 200:
+    d = admin.get(f"/api/inbox/threads/{r.json()['threadId']}").json()
+    m = d["messages"][0]
+    check("auth verdicts stored", (m["spf"], m["dkim"], m["dmarc"]) == ("pass", "fail", "pass"),
+          (m.get("spf"), m.get("dkim"), m.get("dmarc")))
+
+# No header at all is absence of evidence, not failure.
+plain = "\r\n".join([
+    "From: Heidi <heidi@example.com>", "To: support@mail.example.com",
+    "Subject: E2E no auth results", "Message-ID: <e2e-no-auth@example.com>",
+    "Date: Mon, 01 Jan 2026 13:20:00 +0000", "Content-Type: text/plain; charset=utf-8", "",
+    "No authentication results.", "",
+])
+r = inbound(plain)
+check("inbound accepts message without auth results", r.status_code == 200, r.text)
+if r.status_code == 200:
+    d = admin.get(f"/api/inbox/threads/{r.json()['threadId']}").json()
+    m = d["messages"][0]
+    check("absent auth verdicts stay null", (m["spf"], m["dkim"], m["dmarc"]) == (None, None, None),
+          (m.get("spf"), m.get("dkim"), m.get("dmarc")))
 # bounce
 bounce = "\r\n".join([
     "From: Mailer Daemon <mailer-daemon@example.com>", "To: support@mail.example.com",

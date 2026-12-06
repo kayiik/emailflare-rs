@@ -109,6 +109,8 @@ machines. Change `BIND` and `PUBLIC_URL` together.
 - [API reference](docs/API.md) — every endpoint, payload, and response shape
 - [Deployment](docs/DEPLOYMENT.md) — env matrix, systemd, proxy, backups,
   inbound front-ends
+- [Trust and labels](docs/TRUST-AND-LABELS.md) — sender authentication, per-inbox
+  trust, and why the service does not police instructions
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites
 - [Cloudflare setup](docs/CLOUDFLARE.md) — real delivery, inbound routing,
   and the checklist for testing with live credentials

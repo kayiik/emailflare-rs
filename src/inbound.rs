@@ -30,6 +30,37 @@ fn header_text(message: &Message, name: &str) -> Option<String> {
     message.header(name).and_then(header_value_text)
 }
 
+/// Verdict for one mechanism (`spf`, `dkim`, `dmarc`) from the topmost
+/// `Authentication-Results` header.
+///
+/// Each hop prepends its own header, so the first occurrence is the one added
+/// closest to us. Anything further down was written before the message reached
+/// us and is under the sender's control.
+fn auth_verdict(message: &Message, mechanism: &str) -> Option<String> {
+    let raw = message
+        .headers()
+        .iter()
+        .find(|h| {
+            h.name
+                .to_string()
+                .eq_ignore_ascii_case("authentication-results")
+        })
+        .and_then(|h| header_value_text(&h.value))?;
+    auth_clause(&raw, mechanism)
+}
+
+/// Pull `mechanism=verdict` out of an `Authentication-Results` value.
+fn auth_clause(raw: &str, mechanism: &str) -> Option<String> {
+    raw.split(';').find_map(|clause| {
+        let rest = clause.trim().strip_prefix(mechanism)?.strip_prefix('=')?;
+        let token = rest
+            .split(|c: char| c.is_whitespace() || c == '(' || c == ',')
+            .next()?
+            .trim_matches('"');
+        (!token.is_empty()).then(|| token.to_ascii_lowercase())
+    })
+}
+
 fn first_mailbox(address: Option<&Address>) -> Option<(Option<String>, Option<String>)> {
     let mailbox = address?.first()?;
     Some((
@@ -250,9 +281,9 @@ pub async fn handle_raw(
     .bind(&message_id)
     .bind(&in_reply_to)
     .bind(&references)
-    .bind(header_text(&message, "authentication-results-spf"))
-    .bind(header_text(&message, "authentication-results-dkim"))
-    .bind(header_text(&message, "authentication-results-dmarc"))
+    .bind(auth_verdict(&message, "spf"))
+    .bind(auth_verdict(&message, "dkim"))
+    .bind(auth_verdict(&message, "dmarc"))
     .bind(spam_score)
     .bind(&now)
     .execute(&state.db)
@@ -404,4 +435,46 @@ pub async fn suppress(
     .execute(&state.db)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{auth_clause, auth_verdict};
+    use mail_parser::MessageParser;
+
+    const HEADER: &str = "mx.example.net; spf=pass smtp.mailfrom=a@example.com; \
+dkim=fail header.d=example.com; dmarc=pass (p=REJECT) header.from=example.com";
+
+    #[test]
+    fn reads_each_mechanism() {
+        assert_eq!(auth_clause(HEADER, "spf").as_deref(), Some("pass"));
+        assert_eq!(auth_clause(HEADER, "dkim").as_deref(), Some("fail"));
+        assert_eq!(auth_clause(HEADER, "dmarc").as_deref(), Some("pass"));
+    }
+
+    #[test]
+    fn missing_mechanism_is_none() {
+        let raw = "mx.example.net; spf=softfail smtp.mailfrom=a@example.com";
+        assert_eq!(auth_clause(raw, "dmarc"), None);
+    }
+
+    #[test]
+    fn does_not_match_lookalike_clauses() {
+        let raw = "mx.example.net; x-spf=pass; spf=none";
+        assert_eq!(auth_clause(raw, "spf").as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn takes_the_topmost_header() {
+        let raw = concat!(
+            "Authentication-Results: mx.ours; spf=pass smtp.mailfrom=a@example.com\r\n",
+            "Authentication-Results: mx.earlier; spf=fail smtp.mailfrom=a@example.com\r\n",
+            "From: a@example.com\r\n",
+            "To: b@example.com\r\n",
+            "Subject: x\r\n\r\nbody\r\n",
+        );
+        let message = MessageParser::default().parse(raw.as_bytes()).unwrap();
+        assert_eq!(auth_verdict(&message, "spf").as_deref(), Some("pass"));
+        assert_eq!(auth_verdict(&message, "dmarc"), None);
+    }
 }

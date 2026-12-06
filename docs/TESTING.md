@@ -5,7 +5,7 @@ WebSocket, and a local webhook receiver, exactly like a real client.
 
 | Suite | Location | What it proves |
 | --- | --- | --- |
-| API/functional | `tests/e2e.py` | 201 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
+| API/functional | `tests/e2e.py` | 205 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
 | Browser | `tests/browser/ui.js` | The React dashboard works in real Chrome: setup/login, every route, API key creation, send, logs, inbound conversation |
 
 ## API/functional suite
@@ -26,7 +26,7 @@ python3 tests/e2e.py
 Expected output ends with:
 
 ```
-=== 201/201 checks passed, 0 failed ===
+=== 201/205 checks passed, 0 failed ===
 ```
 
 The script exits non-zero if any check fails and prints the failing name plus a

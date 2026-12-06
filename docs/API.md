@@ -507,8 +507,11 @@ Rows include `id`, `subject`,
 - `GET /api/inbox/threads/{id}` →
   `{ person, thread, messages, attachments, total, page, limit, pages }`.
   `thread` and `messages` are the same ordered list (kept for the dashboard);
-  each message carries `attachments`, `body_r2_key`, and auth results
-  (`spf`, `dkim`, `dmarc`) when present.
+  each message carries `attachments`, `body_r2_key`, and sender authentication
+  as `spf`, `dkim`, `dmarc`. Those are the verdict tokens from the topmost
+  `Authentication-Results` header (`pass`, `fail`, `softfail`, `none`, …),
+  lowercased, or `null` when no such header exists. `null` means no evidence,
+  not failure — see [`TRUST-AND-LABELS.md`](TRUST-AND-LABELS.md).
 - `GET /api/inbox/attachments/{id}` streams the stored blob with
   `Content-Disposition: attachment` and its original filename
 - `POST /api/inbox/threads/{id}/mark-read`, `mark-unread`
