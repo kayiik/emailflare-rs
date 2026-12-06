@@ -149,7 +149,7 @@ cd ui && ./node_modules/.bin/tsc -p ../agent/tsconfig.json   # or make agent-che
 ```
 
 The fixtures in [`agent/evals/`](../agent/evals/README.md) are harness-neutral
-behaviour tests, not part of this suite.
+mechanical checks, not part of this suite.
 
 ## MCP server suite
 

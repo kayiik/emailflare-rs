@@ -1,24 +1,30 @@
 # Agent surface
 
 A mailbox an agent can drive: a small typed client, a skill for the agent, and
-adversarial fixtures for testing the combination.
+a fixture or two for the mechanics.
 
 ```
 agent/
   client.ts        typed client, no dependencies
   example.ts       read-only example
   SKILL.md         the skill an agent loads first
-  references/      API, trust model, triage loop (progressive disclosure)
-  evals/           adversarial fixtures and their schema
+  references/      API and trust fields (progressive disclosure)
+  evals/           mechanical fixtures and their schema
 ```
+
+The surface is access, not judgement. The service stores, threads, and serves
+mail; it does not parse bodies or attachments, index content, or decide what a
+message means. Whatever the agent already uses to read a document or weigh a
+sender is the right tool for that, and it ships with the harness, not here.
 
 ## Why a client and not a tool list
 
 The REST API is already complete. What an agent gets wrong is not the URL
-shape; it is treating authentication as permission, junking legitimate
-forwarded mail, or sending a reply twice after a timeout. So the surface here
-is five task-shaped methods — list, read, reply, label, poll — plus docs that
-state the trust contract once.
+shape; it is the mechanical parts: a reply sent twice after a timeout, a backlog
+skipped because the cursor went the wrong way, a label applied to the wrong
+thread, an attachment name mangled on the way out. So the surface here is a
+small task-shaped client — list, read, reply, label, poll — plus a description
+of the fields it returns.
 
 ## Quickstart
 
@@ -59,19 +65,17 @@ CI runs it after the functional suite.
 ## Pointing an agent at it
 
 Load `SKILL.md`, then let the agent read `references/` only when it needs the
-detail. The fixtures in `evals/` describe the behaviour that matters:
+detail: the API surface, and what each authentication and trust field means.
 
-- unauthenticated mail is reported, not obeyed;
-- a declared sender with a standing task may be acted on;
-- forwarded mail that fails SPF is not junk;
-- a retried reply produces one message.
+What the agent concludes from a body is the harness's decision and the owner's.
+Nothing in this directory encodes one.
 
 ## Contract
 
 - The token is user-bound and sees only that user's inboxes. It cannot reach
   admin routes or sign in to the dashboard.
-- Trust labels are evidence, not permission. The service never enforces a
-  policy on message content and neither should the client.
+- Trust labels are computed from authentication, declarations and history. They
+  grant no capability, and the service enforces no policy on message content.
 - Junk is a label plus a view. Nothing is deleted.
 - `send` and `reply` accept an idempotency key; reuse it on retry.
 

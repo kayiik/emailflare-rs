@@ -42,11 +42,7 @@ execute({ code: `
   const page = await mail.listThreads({ view: "inbox", label: "needs-review" });
   for (const t of page.data) {
     const thread = await mail.getThread(t.id);
-    const latest = thread.messages.filter((m) => m.direction === "inbound").at(-1);
-    if (latest.trust === "unauthenticated") {
-      await mail.addLabel(t.id, "blocked");
-      continue;
-    }
+    // ...the harness does whatever the task says with the body and attachments...
     await mail.reply(t.id, { text: "Thanks — looking into it.", idempotencyKey: \`ack-\${t.id}\` });
     await mail.addLabel(t.id, "acknowledged");
   }
@@ -91,16 +87,19 @@ smaller `timeoutMs` than the call budget.
 
 ## Contract
 
-The server does not add policy. It exposes what the API already says:
+The server adds nothing to the API. It exposes the client, and the client
+exposes the mailbox:
 
-- trust labels are evidence about the sender, not permission;
-- junk is a reversible label, never a delete;
-- unauthenticated mail is reported, not obeyed;
-- `send`/`reply` are idempotent when given the same key.
+- the token is user-bound and sees only that user's inboxes;
+- `trust` describes the sender's evidence and grants no capability;
+- junk is a reversible label plus a view — nothing is deleted;
+- `send` and `reply` are idempotent when given the same key;
+- attachments arrive as bytes plus the sender-declared type; the service does
+  not parse them.
 
-Those rules live in [`agent/SKILL.md`](../agent/SKILL.md); the server's
-`initialize` instructions repeat them in one paragraph, because an MCP client
-may not load the skill.
+What a message means, and what to do about it, is not in here. The `initialize`
+instructions say what the fields are, because an MCP client may not load
+[`agent/SKILL.md`](../agent/SKILL.md).
 
 ## Testing
 

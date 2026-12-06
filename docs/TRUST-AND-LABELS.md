@@ -112,7 +112,7 @@ Junk is a label plus a list view, never a silent delete.
 - **System labels:** `junk`, `phishing`, `unauthenticated`, `spam`. Set by
   classification from existing signals. An owner may remove them.
 - **Owner labels:** arbitrary, e.g. `needs-reply`, `processed`, `invoice`.
-  This is what stops a triage loop from re-processing the same mail forever.
+  This is what stops a polling loop from re-processing the same mail forever.
 - Filtering: `?label=` on thread list, `view=junk` for the junk list.
 
 Labels do not affect delivery. `junk` is a place, not a blocked state.
