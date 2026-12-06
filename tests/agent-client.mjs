@@ -174,6 +174,13 @@ const mail = new EmailflareClient({ baseUrl: BASE, token });
 const before = await mail.counts();
 check("client counts", typeof before.unread === "number" && typeof before.junk === "number");
 
+const inboxes = await mail.listInboxes();
+check(
+  "client listInboxes",
+  inboxes.some((i) => i.id === inbox.id && i.email === "agent@agent-client.test"),
+  JSON.stringify(inboxes.map((i) => i.email)),
+);
+
 const sent = await mail.send({
   from: "agent@agent-client.test",
   to: "customer@example.com",
