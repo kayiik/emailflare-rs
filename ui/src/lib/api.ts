@@ -62,7 +62,7 @@ export interface User {
 	email: string;
 	user_type: UserType;
 	access_types: AccessType[];
-	/** Provisioned accounts (agents) cannot sign in through the browser. */
+	/** Accounts created without sign-in cannot use the dashboard. */
 	login_disabled: boolean;
 	created_at: string;
 }

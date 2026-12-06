@@ -84,7 +84,6 @@ use `camelCase` where noted.
 | GET/POST | `/api/invites/{token}` | public |
 | POST | `/api/invites/{token}/accept` | public |
 | GET/POST | `/api/admin/users` | admin |
-| POST | `/api/admin/agents` | admin |
 | PATCH/DELETE | `/api/admin/users/{id}` | admin |
 | PATCH | `/api/admin/users/{id}/permissions` | admin |
 | GET/POST | `/api/domains` | admin |
@@ -256,21 +255,15 @@ Backup codes are single-use and stored hashed.
 
 ## Users and invites
 
-- `POST /api/admin/agents` is the agent shortcut: it creates the account, the
-  inbox and the membership in one call. `{ "name", "email", "displayName"?,
-  "createInbox": true }` → `201`
-  `{ user, inboxId, inboxCreated, reused }`. `user` is the same shape as the
-  row below and always has `login_disabled: true`. With `createInbox: false`
-  the account is created alone (`inboxId: null`). Retrying is safe: an existing
-  login-disabled account with that address is reused (`reused: true`), and its
-  inbox is completed if it is missing. A human account with that address is
-  refused with `409` rather than silently taken over.
 - `POST /api/admin/users` provisions an account without an invite round trip.
   `{ "name", "email", "userType": "member", "accessTypes": ["inbox"],
-  "loginDisabled": true }` → `201` with the user row. The password is a random
-  value that is never returned; with `loginDisabled` (the default) the account
-  cannot sign in through the browser and exists for its API token. `409` if the
-  email exists, `400` for an unknown access type.
+  "loginDisabled": true, "createInbox": true }` → `201` with the user row plus
+  `inboxId` and `inboxCreated`. The password is a random value that is never
+  returned; with `loginDisabled` (the default) the account cannot sign in
+  through the browser and exists for its API key. With `createInbox` the mailbox
+  for that address is created (or reused) and the account is added as a member;
+  `inboxId` is `null` when it is off. `409` if the email exists, `400` for an
+  unknown access type.
 - `GET /api/admin/users` → array of
   `{ id, name, email, user_type, access_types, login_disabled, created_at }`
 - `PATCH /api/admin/users/{id}` accepts `{ "name", "userType", "accessTypes" }`
@@ -645,19 +638,17 @@ tick) sends due steps and advances the enrollment.
 
 ## Agent access
 
-An agent is a user account with a mailbox and a bound token. Provision it once:
+An agent is an ordinary account with a mailbox and a key bound to it. Provision
+it once:
 
 ```bash
-# 1. create the account (no invite, no browser login)
+# 1. create the account, its mailbox, and the membership in one call
 curl -X POST http://127.0.0.1:8788/api/admin/users   -H 'content-type: application/json' -b cookies.txt   -d '{"name":"Support Agent","email":"agent@mail.example.com",
-       "userType":"member","accessTypes":["inbox"],"loginDisabled":true}'
+       "userType":"member","accessTypes":["inbox"],"loginDisabled":true,"createInbox":true}'
+# → { "id": "…", "email": "…", …, "inboxId": "…", "inboxCreated": true }
 
-# 2. give it a mailbox and make it a member
-curl -X POST http://127.0.0.1:8788/api/inbox/inboxes   -H 'content-type: application/json' -b cookies.txt   -d '{"email":"agent@mail.example.com","displayName":"Agent"}'
-curl -X POST http://127.0.0.1:8788/api/inbox/inboxes/$INBOX_ID/members   -H 'content-type: application/json' -b cookies.txt   -d '{"userId":"'$AGENT_ID'"}'
-
-# 3. mint the token (returned once)
-curl -X POST http://127.0.0.1:8788/api/keys   -H 'content-type: application/json' -b cookies.txt   -d '{"name":"Agent token","type":"live","scope":"global","userId":"'$AGENT_ID'"}'
+# 2. mint the key (returned once)
+curl -X POST http://127.0.0.1:8788/api/keys   -H 'content-type: application/json' -b cookies.txt   -d '{"name":"Agent key","type":"live","scope":"global","userId":"'$ACCOUNT_ID'"}'
 ```
 
 Then the agent needs no cookie:

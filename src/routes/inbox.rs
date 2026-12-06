@@ -148,7 +148,7 @@ async fn create_inbox(
 
 /// Creates the inbox row if the address does not have one yet. Returns the id
 /// and whether this call created it, so callers can tell a fresh mailbox from
-/// one that already existed. Used by inbox creation and agent provisioning.
+/// one that already existed. Used by inbox creation and account creation.
 pub(crate) async fn ensure_inbox(
     state: &SharedState,
     email: &str,

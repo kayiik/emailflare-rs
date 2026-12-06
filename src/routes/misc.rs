@@ -288,7 +288,6 @@ async fn delete_push(
 fn admin_routes() -> Router<SharedState> {
     Router::new()
         .route("/admin/users", get(list_users).post(create_user))
-        .route("/admin/agents", post(create_agent))
         .route(
             "/admin/users/{id}",
             axum::routing::patch(update_user).delete(delete_user),
@@ -385,18 +384,18 @@ struct CreateUserInput {
     user_type: Option<String>,
     #[serde(rename = "accessTypes", default)]
     access_types: Option<Vec<String>>,
-    /// Provisioned accounts (agents) cannot sign in through the browser.
+    /// Accounts created here cannot sign in unless this is set to false.
     #[serde(rename = "loginDisabled", default)]
     login_disabled: Option<bool>,
+    /// Used as the mailbox display name when one is created.
+    #[serde(rename = "displayName", default)]
+    display_name: Option<String>,
+    /// Create the mailbox for this address and add the account to it.
+    #[serde(rename = "createInbox", default)]
+    create_inbox: Option<bool>,
 }
 
-/// The columns that describe a provisioned account.
-const PROVISIONED_COLUMNS: &str =
-    "id, name, email, user_type, access_types, login_disabled, created_at";
-
-type ProvisionedRow = (String, String, String, String, String, i64, String);
-
-struct ProvisionedUser {
+struct CreatedUser {
     id: String,
     name: String,
     email: String,
@@ -406,19 +405,7 @@ struct ProvisionedUser {
     created_at: String,
 }
 
-impl ProvisionedUser {
-    fn from_row(row: ProvisionedRow) -> Self {
-        Self {
-            id: row.0,
-            name: row.1,
-            email: row.2,
-            user_type: row.3,
-            access_types: json_string_array(&row.4),
-            login_disabled: row.5 == 1,
-            created_at: row.6,
-        }
-    }
-
+impl CreatedUser {
     fn to_json(&self) -> Value {
         json!({
             "id": self.id,
@@ -432,14 +419,13 @@ impl ProvisionedUser {
     }
 }
 
-/// Validates and inserts an account. Shared by direct creation and agent
-/// provisioning so both enforce the same rules.
-async fn provision_user(
+/// Validates and inserts an account.
+async fn insert_user(
     state: &SharedState,
     actor: &str,
     input: CreateUserInput,
     action: &str,
-) -> AppResult<ProvisionedUser> {
+) -> AppResult<CreatedUser> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::bad_request("name is required"));
@@ -511,7 +497,7 @@ async fn provision_user(
     )
     .await?;
 
-    Ok(ProvisionedUser {
+    Ok(CreatedUser {
         id,
         name,
         email,
@@ -522,116 +508,38 @@ async fn provision_user(
     })
 }
 
-/// Creates an account directly, without an invite round trip.
+/// Creates an account directly, without an invite round trip. With
+/// `createInbox` it also creates the mailbox for that address and makes the
+/// account a member — the whole of an account that will be driven over the API.
 async fn create_user(
     State(state): State<SharedState>,
     user: CurrentUser,
     Json(input): Json<CreateUserInput>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     user.require_admin()?;
-    let provisioned = provision_user(&state, &user.id, input, "user.create").await?;
-    Ok((StatusCode::CREATED, Json(provisioned.to_json())))
-}
-
-// ── Agent provisioning ───────────────────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
-struct CreateAgentInput {
-    name: String,
-    email: String,
-    #[serde(rename = "displayName", default)]
-    display_name: Option<String>,
-    #[serde(rename = "accessTypes", default)]
-    access_types: Option<Vec<String>>,
-    /// Create the mailbox and add the agent to it. On by default.
-    #[serde(rename = "createInbox", default)]
-    create_inbox: Option<bool>,
-}
-
-/// Everything an agent needs to exist, in one call: the account (no login), its
-/// inbox, and the membership row that ties them together.
-///
-/// Safe to retry: an existing login-disabled account with that address is
-/// reused rather than reported as a conflict, so a half-finished setup can be
-/// finished by pressing the button again. A human account is refused, because
-/// silently attaching an agent to someone's login would be surprising.
-async fn create_agent(
-    State(state): State<SharedState>,
-    user: CurrentUser,
-    Json(input): Json<CreateAgentInput>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    user.require_admin()?;
-    let email = input.email.trim().to_ascii_lowercase();
-    if !is_email(&email) {
-        return Err(AppError::bad_request("email must be a valid address"));
-    }
-
-    let existing = sqlx::query_as::<_, (String, i64)>(
-        "SELECT id, login_disabled FROM users WHERE email = ? LIMIT 1",
-    )
-    .bind(&email)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let (provisioned, reused) = match existing {
-        Some((_, 0)) => {
-            return Err(AppError::conflict(
-                "An account with that address can sign in; pick a different address for the agent",
-            ))
-        }
-        Some((id, _)) => {
-            let row = sqlx::query_as::<_, ProvisionedRow>(&format!(
-                "SELECT {PROVISIONED_COLUMNS} FROM users WHERE id = ? LIMIT 1"
-            ))
-            .bind(&id)
-            .fetch_one(&state.db)
-            .await?;
-            (ProvisionedUser::from_row(row), true)
-        }
-        None => (
-            provision_user(
-                &state,
-                &user.id,
-                CreateUserInput {
-                    name: input.name,
-                    email: email.clone(),
-                    user_type: Some("member".into()),
-                    access_types: input.access_types,
-                    login_disabled: Some(true),
-                },
-                "agent.create",
-            )
-            .await?,
-            false,
-        ),
-    };
+    let display_name = input.display_name.clone();
+    let wants_inbox = input.create_inbox.unwrap_or(false);
+    let created = insert_user(&state, &user.id, input, "user.create").await?;
 
     let mut inbox_id = None;
     let mut inbox_created = false;
-    if input.create_inbox.unwrap_or(true) {
-        let (id, created) =
-            crate::routes::inbox::ensure_inbox(&state, &provisioned.email, input.display_name)
-                .await?;
+    if wants_inbox {
+        let (id, created_now) =
+            crate::routes::inbox::ensure_inbox(&state, &created.email, display_name).await?;
         sqlx::query("INSERT OR IGNORE INTO inbox_members (inbox_id, user_id) VALUES (?, ?)")
             .bind(&id)
-            .bind(&provisioned.id)
+            .bind(&created.id)
             .execute(&state.db)
             .await?;
         inbox_id = Some(id);
-        inbox_created = created;
+        inbox_created = created_now;
     }
 
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "user": provisioned.to_json(),
-            "inboxId": inbox_id,
-            "inboxCreated": inbox_created,
-            "reused": reused,
-        })),
-    ))
+    let mut body = created.to_json();
+    body["inboxId"] = json!(inbox_id);
+    body["inboxCreated"] = json!(inbox_created);
+    Ok((StatusCode::CREATED, Json(body)))
 }
-
 
 async fn list_users(
     State(state): State<SharedState>,
