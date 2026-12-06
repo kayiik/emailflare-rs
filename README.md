@@ -40,6 +40,9 @@ shows a placeholder until the bundle is built.
 - **Operations** — domains, API keys with domain scoping, delivery logs, stats,
   suppression lists, webhooks with HMAC signatures, audit log, team invites,
   TOTP two-factor auth, and live WebSocket notifications.
+- **Agent-ready** — a user-bound API key plus a small typed client
+  ([`agent/`](agent/README.md)) lets an agent read, reply, label, and poll a
+  mailbox. Trust labels describe the sender; they never enforce a policy.
 - **Offline-first** — the default `log` mail driver records every send and logs
   the message, so setup → send → inbox works with no external services.
 
@@ -111,6 +114,8 @@ machines. Change `BIND` and `PUBLIC_URL` together.
   inbound front-ends
 - [Trust and labels](docs/TRUST-AND-LABELS.md) — sender authentication, per-inbox
   trust, and why the service does not police instructions
+- [Agent access](agent/README.md) — typed client, skill, and adversarial evals
+  for driving a mailbox from an agent
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites
 - [Cloudflare setup](docs/CLOUDFLARE.md) — real delivery, inbound routing,
   and the checklist for testing with live credentials
@@ -122,13 +127,16 @@ machines. Change `BIND` and `PUBLIC_URL` together.
 Two independent suites:
 
 ```bash
-# API/functional: 161 black-box checks, fresh database
+# API/functional: 228 black-box checks, fresh database
 rm -rf data && cargo run            # terminal 1
 pip install requests websockets
 python3 tests/e2e.py                # terminal 2
 
 # Browser E2E (real Chrome via puppeteer-core)
 cd tests/browser && npm install && E2E_BASE=http://127.0.0.1:8788 node ui.js
+
+# Agent client against the same running server
+BASE_URL=http://127.0.0.1:8788 node --experimental-strip-types tests/agent-client.mjs
 ```
 
 See [docs/TESTING.md](docs/TESTING.md) for the coverage matrix.
@@ -150,9 +158,10 @@ src/
   threading.rs       message-id / references threading
   routes/            one module per API area
 ui/                  dashboard source; `ui/dist` is embedded at build time
+agent/               typed client, skill, and evals for mailbox agents
 migrations/          SQL schema
 integrations/        inbound adapters (Cloudflare Worker, Postfix relay)
-tests/               functional and browser test suites
+tests/               functional, browser, and agent-client suites
 docs/                API, deployment, testing, Cloudflare, architecture
 ```
 
