@@ -92,7 +92,7 @@ use `camelCase` where noted.
 | POST | `/api/domains/preview` | admin |
 | POST | `/api/domains/steps` | admin |
 | GET/DELETE | `/api/domains/{id}` | admin |
-| GET | `/api/domains/{id}/dns` | admin |
+| GET | `/api/domains/{id}/dns`, `/api/domains/{id}/records` | admin |
 | POST | `/api/domains/{id}/verify` | admin |
 | POST | `/api/domains/{id}/fix-records` | admin |
 | POST | `/api/domains/{id}/enable-receiving` | admin |
@@ -117,6 +117,8 @@ use `camelCase` where noted.
 | POST | `/api/inbox/inboxes/{id}/routing` | admin |
 | GET/POST | `/api/inbox/inboxes/{id}/members` | admin |
 | DELETE | `/api/inbox/inboxes/{id}/members/{userId}` | admin |
+| GET/POST | `/api/inbox/inboxes/{id}/trusted-senders` | inbox |
+| DELETE | `/api/inbox/inboxes/{id}/trusted-senders/{senderId}` | inbox |
 | GET | `/api/inbox/threads` | inbox |
 | GET | `/api/inbox/threads/counts` | inbox |
 | GET | `/api/inbox/threads/{id}` | inbox |
@@ -288,7 +290,7 @@ Backup codes are single-use and stored hashed.
   (`{ zoneName, registered, ... }`); `error` is set when Cloudflare is not
   configured or the call fails, and `truncated` marks a capped zone list.
 - `GET /api/domains/{id}` → `{ domain, mailboxes, zoneSiblings, lastInboundAt }`
-- `GET /api/domains/{id}/dns` → `{ records, sendingEnabled }` where each record
+- `GET /api/domains/{id}/dns` (`/records` is an alias) → `{ records, sendingEnabled }` where each record
   is `{ type, name, content, priority?, status }` (`ok` or `missing`)
 - `GET /api/domains/health` → `DomainHealth[]`:
   `{ id, sending, receiving, receivingTarget, mailboxes, checkedAt }`, with
