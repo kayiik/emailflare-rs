@@ -17,7 +17,7 @@ Authorization: Bearer eflive_…     # or eftest_…
 Keys are shown once at creation. A `test` key never delivers mail; the rendered
 message is stored and appears under `/api/test-emails`.
 
-**Agent token auth** — a key created with `"userId"` is *bound* to that user and
+**Account-bound key auth** — a key created with `"userId"` is *bound* to that user and
 authenticates as them on every route that otherwise needs a session:
 
 ```
@@ -321,7 +321,7 @@ latter two pass `domainIds` (array of domain ids). Response includes the raw
 `key` exactly once, plus the key row.
 
 `userId` (optional) binds the key to a user: the token then authenticates as
-that user on `/api/*` as well as `/v1/send`. See **Agent token auth** above.
+that user on `/api/*` as well as `/v1/send`. See **Account-bound key auth** above.
 
 - `GET /api/keys` → key metadata (prefix, scope, type, active, send_count,
   `user_id`, and the bound account's `user_email`, …)

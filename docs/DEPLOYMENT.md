@@ -40,6 +40,7 @@ Everything is environment variables; there is no config file.
 | `AUTO_VERIFY_DOMAINS` | no | `1` skips DNS verification. Development only. |
 | `SETUP_TOKEN` | first run | When set, `POST /api/setup` requires it. |
 | `TRUST_PROXY` | behind a proxy | `1` trusts `cf-connecting-ip` / `x-forwarded-for` for rate limits and audit. |
+| `API_KEY_RPM` | no | Per-key request budget for account-bound keys on `/api/*` (default `600`, `0` disables). Counted per key, per process; a restart resets it. |
 
 `MAIL_DRIVER=log` delivers nothing: it logs the message and records a fake id.
 Use it for local work, never in production.

@@ -21,8 +21,8 @@ cd ui && npm ci && npm run build && cd ..
 cargo build --locked            # exactly what CI runs
 cargo clippy --all-targets --locked -- -D warnings   # CI gate
 
-# 2. environment CI uses. AUTO_VERIFY_DOMAINS=1 is required for 214/214:
-# without it the two live-DNS checks fail and the suite is 212/214.
+# 2. environment CI uses. AUTO_VERIFY_DOMAINS=1 is required for 237/237:
+# without it the two live-DNS checks fail and the suite is 235/237.
 export BIND=127.0.0.1:8788 \
   PUBLIC_URL=http://127.0.0.1:8788 \
   DATABASE_URL='sqlite://data/emailflare.db?mode=rwc' \
@@ -38,7 +38,7 @@ cargo run                       # terminal 1: serves http://127.0.0.1:8788
 ```sh
 # terminal 2: Python test clients. Repo CI uses `pip install requests websockets`;
 # this box has no pip, so uv supplies them without touching the system.
-uv run --with requests --with websockets python3 tests/e2e.py   # 214 black-box checks
+uv run --with requests --with websockets python3 tests/e2e.py   # 237 black-box checks
 ```
 
 `build.rs` creates an empty `ui/dist` when it is missing, so a cold clone still
@@ -63,8 +63,8 @@ CI sets the same environment values as the export block above. Plain
 - `cd integrations/cloudflare && npm test` clean (9 Worker adapter checks)
 - server answers `GET /health` with 200
 - `GET /` returns 200 with the dashboard HTML (not 503)
-- the suite prints `214/214 checks passed, 0 failed` with the environment above;
-  with `AUTO_VERIFY_DOMAINS` unset it is `212/214` (two domain checks fail)
+- the suite prints `237/237 checks passed, 0 failed` with the environment above;
+  with `AUTO_VERIFY_DOMAINS` unset it is `235/237` (two domain checks fail)
 - diff read by someone other than the author
 - this file still true
 
