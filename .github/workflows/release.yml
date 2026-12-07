@@ -158,6 +158,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: emailflare-*-linux-musl
 
       - name: Stage binaries
         run: |
@@ -224,6 +225,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: emailflare-*
           merge-multiple: true
 
       - name: Checksums
