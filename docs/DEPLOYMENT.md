@@ -21,6 +21,43 @@ install -m 0755 target/release/emailflare /usr/local/bin/emailflare
 the dashboard still compiles — it just serves nothing useful. Build the UI
 first.
 
+The Docker image and the release binaries need neither Rust nor Node.
+
+### Docker
+
+```bash
+docker build -t emailflare .
+docker run -d --name emailflare \
+  -p 8788:8788 \
+  -v emailflare-data:/data \
+  -e SESSION_SECRET="$(openssl rand -hex 32)" \
+  -e PUBLIC_URL="https://mail.example.com" \
+  emailflare
+```
+
+Published images live at `ghcr.io/kayiik/emailflare-rs` with `latest`, `0.1`,
+and `0.1.0` tags. The image runs as UID 10001, listens on `0.0.0.0:8788`, and
+keeps SQLite, attachments, and spilled bodies under `/data`. Upgrade by pulling
+the new tag and recreating the container; migrations run on start.
+
+Package visibility follows the repository. For a private repository,
+authenticate first:
+
+```bash
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u <user> --password-stdin
+```
+
+A named volume inherits the image's `/data` ownership. For a bind mount, make
+the host directory writable by UID 10001 (`chown 10001:10001 /srv/emailflare`).
+
+### Prebuilt binaries
+
+Releases attach static Linux binaries (x86_64 and aarch64 musl), a universal
+macOS binary, a Windows x86_64 binary, and `SHA256SUMS`. The Linux binaries need
+no libc or runtime packages, so they also work on Alpine and minimal hosts. The
+macOS binary is unsigned; if Gatekeeper quarantines it, run
+`xattr -d com.apple.quarantine emailflare`.
+
 ## Configuration
 
 Everything is environment variables; there is no config file.

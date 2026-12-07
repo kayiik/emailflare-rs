@@ -1,0 +1,32 @@
+# Version control and CI
+.git
+.github
+.gitignore
+
+# Build output
+target
+ui/node_modules
+ui/dist
+.ui-tmp
+
+# Runtime state
+data
+*.db
+*.db-shm
+*.db-wal
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Not needed to build the binary
+tests
+agent
+mcp
+integrations
+
+# Editor / OS
+.DS_Store
+.idea
+.vscode
