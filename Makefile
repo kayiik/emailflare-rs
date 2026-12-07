@@ -1,4 +1,4 @@
-.PHONY: build run ui check-port e2e e2e-browser agent-check clean
+.PHONY: build run ui check-port e2e e2e-browser agent-check image clean
 
 # The dashboard is embedded at compile time, so build it before cargo.
 ui:
@@ -13,6 +13,10 @@ build: ui
 
 run:
 	cargo run
+
+# Build the container image locally (dashboard included).
+image:
+	docker build -t emailflare .
 
 # Self-contained: build the dashboard and binary, start on a throwaway database
 # and port, wait for /health, run the suite, always stop the server, and pass on

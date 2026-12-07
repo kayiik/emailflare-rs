@@ -14,7 +14,27 @@ cargo run
 # → http://127.0.0.1:8788
 ```
 
-### Building the dashboard
+## Install
+
+Prebuilt binaries are attached to every [release](https://github.com/kayiik/emailflare-rs/releases):
+Linux x86_64 and aarch64 (static musl), a universal macOS binary, and Windows
+x86_64. Each archive contains the binary, `README.md`, and `LICENSE`.
+
+A multi-arch container image is published to GitHub Container Registry:
+
+```bash
+docker run -d --name emailflare \
+  -p 8788:8788 \
+  -v emailflare-data:/data \
+  -e SESSION_SECRET="$(openssl rand -hex 32)" \
+  ghcr.io/kayiik/emailflare-rs:latest
+```
+
+The image listens on `0.0.0.0:8788`, runs as UID 10001, and keeps SQLite and
+attachments in `/data`. Tags follow releases (`0.1`, `0.1.0`, `latest`). See
+[Deployment](docs/DEPLOYMENT.md#docker) for TLS and the full environment matrix.
+
+## Building from source
 
 The dashboard lives in `ui/` (the upstream React app). `cargo build` embeds
 whatever is in `ui/dist`, so build it first:
@@ -123,6 +143,7 @@ machines. Change `BIND` and `PUBLIC_URL` together.
 - [MCP server](mcp/README.md) — the same client behind two tools, `search` and
   `execute`, for MCP clients that support Code Mode
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites
+- [Releasing](docs/RELEASING.md) — tag-driven binaries and container images
 - [Cloudflare setup](docs/CLOUDFLARE.md) — real delivery, inbound routing,
   and the checklist for testing with live credentials
 - [Architecture](docs/ARCHITECTURE.md) — modules, request flow, scheduler,
@@ -130,11 +151,11 @@ machines. Change `BIND` and `PUBLIC_URL` together.
 
 ## Testing
 
-Two independent suites:
+Independent suites:
 
 ```bash
-# API/functional: 228 black-box checks, fresh database
-rm -rf data && cargo run            # terminal 1
+# API/functional: 237 black-box checks, fresh database
+rm -rf data && AUTO_VERIFY_DOMAINS=1 cargo run   # terminal 1
 pip install requests websockets
 python3 tests/e2e.py                # terminal 2
 
