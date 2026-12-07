@@ -6,6 +6,7 @@ WebSocket, and a local webhook receiver, exactly like a real client.
 | Suite | Location | What it proves |
 | --- | --- | --- |
 | API/functional | `tests/e2e.py` | 237 checks over the complete REST surface, auth, sending, inbound, scheduler, and webhooks |
+| Docs | `tests/api-docs.py` | The endpoint index in `docs/API.md` matches the routes resolved from `src/routes/*.rs` |
 | Browser | `tests/browser/ui.js` | The React dashboard works in real Chrome: setup/login, every route, API key creation, send, logs, inbound conversation |
 
 ## API/functional suite
@@ -192,6 +193,18 @@ The fixed-window counter itself is unit-tested in `src/state.rs`, which is what
 the `cargo test` step runs.
 
 The Postfix adapter needs Docker and port 25, so it stays a manual check.
+
+## Docs check
+
+`tests/api-docs.py` resolves the routes from `src/routes/*.rs` (following
+`.nest` and `.merge`) and compares them with the endpoint index in
+`docs/API.md`. CI runs it, so a route added or removed without updating the
+index fails the build. It checks methods and paths, not request/response
+schemas; those stay hand-written in `docs/API.md`.
+
+```bash
+python3 tests/api-docs.py
+```
 
 ## Adding checks
 

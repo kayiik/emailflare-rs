@@ -61,6 +61,7 @@ CI sets the same environment values as the export block above. Plain
 - `cargo build --locked` clean
 - `cargo clippy --all-targets --locked -- -D warnings` clean
 - `cd integrations/cloudflare && npm test` clean (9 Worker adapter checks)
+- `python3 tests/api-docs.py` clean (the API endpoint index matches the router)
 - server answers `GET /health` with 200
 - `GET /` returns 200 with the dashboard HTML (not 503)
 - the suite prints `237/237 checks passed, 0 failed` with the environment above;
