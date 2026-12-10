@@ -9,9 +9,41 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+
+concurrency:
+  group: emailflare-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Validate release identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the tag and source before building or publishing
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
   linux:
+    needs: [validate, ci]
     name: Linux ${{ matrix.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -23,6 +55,8 @@ jobs:
           - aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -58,13 +92,17 @@ jobs:
           name: emailflare-${{ matrix.target }}
           path: emailflare-${{ matrix.target }}.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
   macos:
+    needs: [validate, ci]
     name: macOS universal
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -104,13 +142,17 @@ jobs:
           name: emailflare-macos-universal
           path: emailflare-macos-universal.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
   windows:
+    needs: [validate, ci]
     name: Windows x86_64
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -143,17 +185,20 @@ jobs:
           name: emailflare-x86_64-pc-windows-msvc
           path: emailflare-x86_64-pc-windows-msvc.zip
           if-no-files-found: error
+          retention-days: 7
 
   docker:
     name: Docker image
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: linux
+    needs: [validate, ci, linux, macos, windows]
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@v4
         with:
@@ -207,20 +252,13 @@ jobs:
     name: GitHub release
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [linux, macos, windows, docker]
+    needs: [validate, ci, linux, macos, windows, docker]
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check the tag matches Cargo.toml
-        run: |
-          set -eu
-          version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
-          test "v$version" = "$GITHUB_REF_NAME" || {
-            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
-            exit 1
-          }
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@v4
         with:
@@ -240,3 +278,4 @@ jobs:
           files: artifacts/*
           generate_release_notes: true
           fail_on_unmatched_files: true
+

@@ -1,9 +1,16 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [main]
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
@@ -21,6 +28,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -92,8 +101,22 @@ jobs:
         with:
           name: server-log
           path: /tmp/emailflare.log
+          retention-days: 7
+
+      # Carry the dashboard too: debug-mode rust-embed may read ui/dist at runtime.
+      - name: Package the tested server and dashboard
+        run: tar -czf "$RUNNER_TEMP/emailflare-ci.tar.gz" target/debug/emailflare ui/dist
+
+      - name: Keep the tested server for browser checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-server-${{ github.sha }}
+          path: ${{ runner.temp }}/emailflare-ci.tar.gz
+          if-no-files-found: error
+          retention-days: 1
 
   browser:
+    needs: build-and-test
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -109,22 +132,26 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: ui/package-lock.json
+          cache-dependency-path: tests/browser/package-lock.json
 
-      - name: Build dashboard
-        run: cd ui && npm ci && npm run build
+      - name: Download the tested server
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-server-${{ github.sha }}
+          path: ${{ runner.temp }}/emailflare-ci
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build
-        run: cargo build --locked
+      - name: Restore the tested server and dashboard
+        run: |
+          tar -xzf "$RUNNER_TEMP/emailflare-ci/emailflare-ci.tar.gz"
+          test -x target/debug/emailflare
+          test -f ui/dist/index.html
 
       - name: Cache browser test dependencies
         id: browser-cache
@@ -177,6 +204,7 @@ jobs:
         with:
           name: browser-screenshots
           path: tests/browser/screenshots-ui
+          retention-days: 7
 
       - name: Upload browser server log on failure
         if: failure()
@@ -184,3 +212,5 @@ jobs:
         with:
           name: browser-server-log
           path: /tmp/emailflare-browser.log
+          retention-days: 7
+
