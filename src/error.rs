@@ -19,6 +19,32 @@ impl std::fmt::Display for AppError {
 
 pub type AppResult<T> = Result<T, AppError>;
 
+/// The only error fields allowed in service diagnostics are fixed labels
+/// and build/source metadata. Never format the error, request or response.
+#[track_caller]
+pub fn report_internal(operation: &'static str, class: &'static str) {
+    let site = std::panic::Location::caller();
+    let file = site.file().rsplit(['/', '\\']).next().unwrap_or("unknown");
+    tracing::error!(
+        operation = %operation, class = %class, file = %file, line = site.line(),
+        release = %env!("CARGO_PKG_VERSION"), "internal failure"
+    );
+}
+
+pub fn http_error_class(err: &reqwest::Error) -> &'static str {
+    if err.is_timeout() {
+        "timeout"
+    } else if err.is_connect() {
+        "connect"
+    } else if err.is_builder() {
+        "invalid_request"
+    } else if err.is_decode() {
+        "decode"
+    } else {
+        "transport"
+    }
+}
+
 impl AppError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
@@ -50,7 +76,13 @@ impl AppError {
             retry_after: Some(retry_after_secs),
         }
     }
-    pub fn internal(message: impl Into<String>) -> Self {
+    #[track_caller]
+    pub fn internal(
+        operation: &'static str,
+        class: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        report_internal(operation, class);
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
     }
 }
@@ -72,24 +104,26 @@ impl IntoResponse for AppError {
 }
 
 impl From<sqlx::Error> for AppError {
+    #[track_caller]
     fn from(err: sqlx::Error) -> Self {
         match &err {
             sqlx::Error::RowNotFound => AppError::not_found("Not found"),
             sqlx::Error::Database(db) if db.is_unique_violation() => {
                 AppError::conflict("A record with that value already exists")
             }
-            _ => {
-                tracing::error!(error = %err, "database error");
-                AppError::internal("Database error")
-            }
+            _ => AppError::internal("database", "sqlx", "Database error"),
         }
     }
 }
 
 impl From<reqwest::Error> for AppError {
+    #[track_caller]
     fn from(err: reqwest::Error) -> Self {
-        tracing::error!(error = %err, "http client error");
-        AppError::internal("Upstream request failed")
+        AppError::internal(
+            "http_client",
+            http_error_class(&err),
+            "Upstream request failed",
+        )
     }
 }
 
@@ -106,8 +140,8 @@ impl From<serde_json::Error> for AppError {
 }
 
 impl From<std::io::Error> for AppError {
-    fn from(err: std::io::Error) -> Self {
-        tracing::error!(error = %err, "io error");
-        AppError::internal("Storage error")
+    #[track_caller]
+    fn from(_: std::io::Error) -> Self {
+        AppError::internal("storage", "io", "Storage error")
     }
 }

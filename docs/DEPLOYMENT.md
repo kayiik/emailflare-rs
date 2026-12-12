@@ -79,8 +79,9 @@ Everything is environment variables; there is no config file.
 | `TRUST_PROXY` | behind a proxy | `1` trusts `cf-connecting-ip` / `x-forwarded-for` for rate limits and audit. |
 | `API_KEY_RPM` | no | Per-key request budget for account-bound keys on `/api/*` (default `600`, `0` disables). Counted per key, per process; a restart resets it. |
 
-`MAIL_DRIVER=log` delivers nothing: it logs the message and records a fake id.
-Use it for local work, never in production.
+`MAIL_DRIVER=log` simulates delivery with a local ID. It never delivers mail
+or writes reset links to the service log. Password recovery requires a verified
+sender domain and a configured Cloudflare driver.
 
 ## Inbound mail: choose one
 
