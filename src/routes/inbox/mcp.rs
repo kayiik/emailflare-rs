@@ -27,11 +27,12 @@ pub(crate) async fn handle(
     mut request: Request,
 ) -> AppResult<Response> {
     user.require_mailbox_key(&state).await?;
-    let url = reqwest::Url::parse(&state.cfg.public_url)
-        .map_err(|_| AppError::internal("Invalid PUBLIC_URL"))?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| AppError::internal("Invalid PUBLIC_URL"))?;
+    let url = reqwest::Url::parse(&state.cfg.public_url).map_err(|_| {
+        AppError::internal("remote_mcp", "invalid_public_url", "Invalid PUBLIC_URL")
+    })?;
+    let host = url.host_str().ok_or_else(|| {
+        AppError::internal("remote_mcp", "invalid_public_url", "Invalid PUBLIC_URL")
+    })?;
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts([host])
         .with_allowed_origins([url.origin().ascii_serialization()])

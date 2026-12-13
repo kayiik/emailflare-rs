@@ -57,7 +57,20 @@ pub fn router(state: SharedState) -> Router {
         .route("/docs", get(api_docs))
         .route("/mcp", post(inbox::mcp::handle))
         .fallback(serve_ui)
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http()
+                // Never put a raw path or query string in a span, even in debug mode.
+                .make_span_with(|req: &axum::extract::Request| {
+                    let route = req
+                        .extensions()
+                        .get::<axum::extract::MatchedPath>()
+                        .map_or("unmatched", |path| path.as_str());
+                    tracing::debug_span!("request", route)
+                })
+                // Report at the failure site. A 502 can mean every recipient
+                // was rejected, which is not itself a platform failure.
+                .on_failure(()),
+        )
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)
@@ -161,11 +174,14 @@ async fn serve_ui(uri: Uri) -> Response {
     match EmbeddedUi::get(INDEX_HTML) {
         Some(file) => html_response(file.data.into_owned()),
         // Dev checkout that has not run `npm run build` in `ui/` yet.
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Dashboard not built. Run `npm install && npm run build` in ui/.",
-        )
-            .into_response(),
+        None => {
+            crate::error::report_internal("dashboard", "missing_bundle");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Dashboard not built. Run `npm install && npm run build` in ui/.",
+            )
+                .into_response()
+        }
     }
 }
 

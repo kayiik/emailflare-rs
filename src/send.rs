@@ -471,8 +471,10 @@ pub async fn deliver_scheduled(state: &SharedState, id: &str) -> AppResult<()> {
     };
 
     if let Some(key) = api_key_from_id(state, &api_key_id).await? {
-        let body: SendInput = serde_json::from_str(&payload)
-            .map_err(|e| AppError::bad_request(format!("invalid scheduled payload: {}", e)))?;
+        let body: SendInput = serde_json::from_str(&payload).map_err(|e| {
+            crate::error::report_internal("scheduled_payload", "invalid_stored_json");
+            AppError::bad_request(format!("invalid scheduled payload: {}", e))
+        })?;
         let origin = state.cfg.public_url.clone();
         let (status, _) =
             execute_send(state, &key, &body, idempotency_key.as_deref(), &origin).await?;

@@ -27,7 +27,9 @@ def server(folder, trusted=True):
     env = dict(os.environ, BIND=host, PUBLIC_URL=base, DATA_DIR=str(folder),
                DATABASE_URL=f"sqlite://{folder}/mail.db?mode=rwc", SESSION_SECRET="local-test-session",
                INBOUND_SECRET="test-relay", TRUST_INBOUND_AUTH_RESULTS="1" if trusted else "0", MAIL_DRIVER="log", AUTO_VERIFY_DOMAINS="1", SETUP_TOKEN="")
-    proc = subprocess.Popen(["target/debug/emailflare"], env=env)
+    env["RUST_LOG"] = "emailflare=debug,rmcp=trace,rmcp::service=trace"
+    log = (folder / "diagnostics.log").open("w+")
+    proc = subprocess.Popen(["target/debug/emailflare"], env=env, stdout=log, stderr=log)
     try:
         for _ in range(100):
             assert proc.poll() is None, "server exited"
@@ -42,6 +44,11 @@ def server(folder, trusted=True):
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+        log.seek(0)
+        captured = log.read()
+        log.close()
+        for marker in (secret, "private-path", "Private body", "owner@example.org", "eflive_"):
+            assert marker not in captured, "private MCP data appeared in diagnostics"
 
 
 def check(response, expected=200):

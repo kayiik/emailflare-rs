@@ -21,7 +21,7 @@ pub struct Config {
     pub cf_daily_limit: i64,
     pub inbound_secret: Option<String>,
     /// The operator guarantees the first result comes from the receiving MX.
-    trust_inbound_auth_results: bool,
+    pub(crate) trust_inbound_auth_results: bool,
     pub auto_verify_domains: bool,
     /// When set, `POST /api/setup` requires this exact token.
     pub setup_token: Option<String>,

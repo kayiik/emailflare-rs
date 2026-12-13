@@ -13,12 +13,19 @@
 const MAX_BYTES = 25 * 1024 * 1024;
 const DEFAULT_SPAM_REJECT_SCORE = 5;
 
+// Only fixed codes reach the Worker log. A fetch exception may include the
+// destination URL. Never log the exception, envelope, body, headers or response.
+function reportFailure(kind) {
+  console.error(`internal failure operation=inbound_mail class=${kind}`);
+}
+
 export default {
   async email(message, env) {
     const url = env.EMAILFLARE_INBOUND_URL;
     const secret = env.EMAILFLARE_INBOUND_SECRET;
     if (!url || !secret) {
       // Never drop silently: a misconfigured relay should bounce, not vanish.
+      reportFailure("missing_binding");
       message.setReject("EmailFlare inbound is not configured");
       return;
     }
@@ -51,8 +58,20 @@ export default {
       headers["x-emailflare-spam-score"] = String(score);
     }
 
-    const body = await new Response(message.raw).arrayBuffer();
-    const response = await fetch(url, { method: "POST", headers, body });
+    let body;
+    try {
+      body = await new Response(message.raw).arrayBuffer();
+    } catch {
+      reportFailure("read_message");
+      throw new Error("EmailFlare inbound body unavailable");
+    }
+    let response;
+    try {
+      response = await fetch(url, { method: "POST", headers, body });
+    } catch {
+      reportFailure("transport");
+      throw new Error("EmailFlare inbound transport failed");
+    }
 
     if (response.ok) {
       return;
@@ -62,9 +81,23 @@ export default {
     // 5xx is our own fault: throw so Cloudflare fails the SMTP transaction and
     // the sender retries instead of the message being lost.
     if (response.status >= 400 && response.status < 500) {
+      if (response.status === 401) {
+        // Only this exact response from the app confirms a mismatched binding.
+        // A proxy's 401 or an unreadable body still follows the 4xx policy.
+        let rejection;
+        try {
+          rejection = await response.json();
+        } catch {
+          // No verified mismatch.
+        }
+        if (rejection?.error === "Invalid inbound secret") {
+          reportFailure("auth_mismatch");
+        }
+      }
       message.setReject(`EmailFlare rejected the message (${response.status})`);
       return;
     }
+    reportFailure("upstream_failure");
     throw new Error(`EmailFlare inbound failed: ${response.status}`);
   },
 };

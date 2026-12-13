@@ -226,9 +226,8 @@ async fn process_due(db: &SqlitePool, trusted: bool) -> AppResult<()> {
     .await?;
     stream::iter(ids)
         .for_each_concurrent(4, |id| async move {
-            if let Err(err) = deliver(db, &id, trusted).await {
-                tracing::warn!(%err, %id, "notification attempt failed");
-            }
+            // Database errors are reported by AppError using fixed labels.
+            let _ = deliver(db, &id, trusted).await;
         })
         .await;
     Ok(())
@@ -244,14 +243,13 @@ pub async fn run(state: SharedState) {
                     "DELETE FROM notification_deliveries
                      WHERE status!='pending' AND created_at<unixepoch()-604800"
                 );
-                if let Err(err) = expired.execute(db).await {
-                    tracing::warn!(%err, "could not prune notification history");
+                if expired.execute(db).await.is_err() {
+                    crate::error::report_internal("notification_prune", "database");
                 }
             }
             _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                if let Err(err) = process_due(db, state.cfg.authenticated_inbound()).await {
-                    tracing::warn!(%err, "notification queue unavailable");
-                }
+                // Database errors are reported by AppError.
+                let _ = process_due(db, state.cfg.authenticated_inbound()).await;
             }
         }
     }

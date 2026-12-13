@@ -241,8 +241,9 @@ Bumps the user's `token_version`, invalidating every existing session
 { "email": "admin@example.com" }
 ```
 
-Always returns `200` to avoid account enumeration. With `MAIL_DRIVER=log` the
-reset link is written to the server log.
+The same `200` response covers known and unknown accounts and delivery failures.
+Rate limits still apply. Reset links are never logged. With `MAIL_DRIVER=log`
+the link is not delivered.
 
 ### `POST /api/auth/reset-password`
 
