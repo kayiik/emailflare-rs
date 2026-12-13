@@ -146,17 +146,17 @@ mod tests {
 
     #[test]
     fn address_and_domain_declarations_match() {
-        let rows = vec![row("ysada@xhad.com", "address", false)];
-        assert!(matches_trusted("ysada@xhad.com", &rows));
-        assert!(!matches_trusted("other@xhad.com", &rows));
+        let rows = vec![row("alex@partner.example", "address", false)];
+        assert!(matches_trusted("alex@partner.example", &rows));
+        assert!(!matches_trusted("other@partner.example", &rows));
 
-        let rows = vec![row("xhad.com", "domain", false)];
-        assert!(matches_trusted("anyone@xhad.com", &rows));
-        assert!(!matches_trusted("anyone@mail.xhad.com", &rows));
+        let rows = vec![row("partner.example", "domain", false)];
+        assert!(matches_trusted("anyone@partner.example", &rows));
+        assert!(!matches_trusted("anyone@mail.partner.example", &rows));
 
-        let rows = vec![row("xhad.com", "domain", true)];
-        assert!(matches_trusted("anyone@mail.xhad.com", &rows));
-        assert!(!matches_trusted("anyone@notxhad.com", &rows));
+        let rows = vec![row("partner.example", "domain", true)];
+        assert!(matches_trusted("anyone@mail.partner.example", &rows));
+        assert!(!matches_trusted("anyone@notpartner.example", &rows));
     }
 
     #[test]
@@ -169,9 +169,16 @@ mod tests {
 
     #[test]
     fn declaration_beats_everything() {
-        let rows = vec![row("xhad.com", "domain", false)];
+        let rows = vec![row("partner.example", "domain", false)];
         assert_eq!(
-            label("a@xhad.com", &rows, &[], Some("fail"), Some(5.0), false),
+            label(
+                "a@partner.example",
+                &rows,
+                &[],
+                Some("fail"),
+                Some(5.0),
+                false
+            ),
             Trust::Trusted
         );
     }
@@ -179,19 +186,19 @@ mod tests {
     #[test]
     fn failure_beats_history() {
         assert_eq!(
-            label("a@far.com", &[], &[], Some("fail"), None, true),
+            label("a@far.example", &[], &[], Some("fail"), None, true),
             Trust::Unauthenticated
         );
         assert_eq!(
-            label("a@far.com", &[], &[], Some("softfail"), Some(4.0), true),
+            label("a@far.example", &[], &[], Some("softfail"), Some(4.0), true),
             Trust::Suspicious
         );
         assert_eq!(
-            label("a@far.com", &[], &[], Some("pass"), None, true),
+            label("a@far.example", &[], &[], Some("pass"), None, true),
             Trust::Known
         );
         assert_eq!(
-            label("a@far.com", &[], &[], None, None, false),
+            label("a@far.example", &[], &[], None, None, false),
             Trust::Unknown
         );
     }
@@ -199,14 +206,14 @@ mod tests {
     #[test]
     fn normalises_senders() {
         assert_eq!(
-            normalize_sender(" A@B.com ", "address").as_deref(),
-            Some("a@b.com")
+            normalize_sender(" A@B.example ", "address").as_deref(),
+            Some("a@b.example")
         );
         assert_eq!(
-            normalize_sender("XHAD.com", "domain").as_deref(),
-            Some("xhad.com")
+            normalize_sender("PARTNER.Example", "domain").as_deref(),
+            Some("partner.example")
         );
-        assert_eq!(normalize_sender("a@b.com", "domain"), None);
+        assert_eq!(normalize_sender("a@b.example", "domain"), None);
         assert_eq!(normalize_sender("not-a-domain", "domain"), None);
         assert_eq!(normalize_sender("no-at-sign", "address"), None);
     }

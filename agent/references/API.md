@@ -111,7 +111,7 @@ Declarations are per inbox and grant nothing beyond the `trust` label.
 ```ts
 const rows = await mail.trustedSenders(inboxId);
 await mail.addTrustedSender(inboxId, {
-  sender: "partner.com",          // or "alice@partner.com"
+  sender: "partner.example",          // or "alice@partner.example"
   scope: "domain",                // address | domain
   include_subdomains: false,      // off by default
   reason: "Support partner",

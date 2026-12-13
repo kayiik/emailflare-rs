@@ -6,6 +6,7 @@ mod error;
 mod inbound;
 mod mailer;
 mod models;
+mod notifications;
 mod render;
 mod routes;
 mod send;
@@ -39,6 +40,7 @@ async fn main() -> anyhow::Result<()> {
     let pool = db::init(&cfg).await?;
     let state: SharedState = std::sync::Arc::new(state::AppState::new(pool, cfg.clone()));
 
+    tokio::spawn(notifications::run(state.clone()));
     let scheduler_state = state.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));

@@ -1,6 +1,6 @@
 # API reference
 
-Base URL: `http://127.0.0.1:8788` in this checkout (see `BIND` / `PUBLIC_URL`).
+Use the origin of your EmailFlare RS instance as the base URL. Local examples use `http://127.0.0.1:8788`.
 
 ## Conventions
 
@@ -66,6 +66,8 @@ use `camelCase` where noted.
 | Method | Path | Auth |
 | --- | --- | --- |
 | GET | `/health` | public |
+| GET | `/docs` | signed-in account |
+| POST | `/mcp` | live member key |
 | GET | `/api/setup/status` | public |
 | GET | `/api/setup/readiness` | admin |
 | POST | `/api/setup` | public (first run only) |
@@ -119,6 +121,10 @@ use `camelCase` where noted.
 | DELETE | `/api/inbox/inboxes/{id}/members/{userId}` | admin |
 | GET/POST | `/api/inbox/inboxes/{id}/trusted-senders` | inbox |
 | DELETE | `/api/inbox/inboxes/{id}/trusted-senders/{senderId}` | inbox |
+| GET/PATCH/DELETE | `/api/inbox/inboxes/{id}/notifications` | personal |
+| POST | `/api/inbox/inboxes/{id}/notifications/test` | personal |
+| GET | `/api/inbox/inboxes/{id}/notifications/deliveries` | personal |
+| POST | `/api/inbox/inboxes/{id}/notifications/deliveries/{delivery}/retry` | personal |
 | GET | `/api/inbox/threads` | inbox |
 | GET | `/api/inbox/threads/counts` | inbox |
 | GET | `/api/inbox/threads/{id}` | inbox |
@@ -492,7 +498,7 @@ Suppression reasons include `manual`, `unsubscribed`, `hard_bounce`,
 - `DELETE /api/inbox/inboxes/{id}/members/{userId}`
 - `GET/POST /api/inbox/inboxes/{id}/trusted-senders` — per-inbox sender
   declarations, managed by any member of the inbox. Body:
-  `{ "sender": "ysada@xhad.com" | "xhad.com", "scope": "address" | "domain",
+  `{ "sender": "alex@partner.example" | "partner.example", "scope": "address" | "domain",
   "includeSubdomains": false, "reason": "vendor" }`. `scope` is inferred from
   the sender when omitted. A declaration grants no capability; it only changes
   the `trust` label returned with mail from that sender.
@@ -682,6 +688,119 @@ Revoke with `DELETE /api/keys/{id}`; the token stops working immediately.
 The service deliberately does not implement prompts, drafts, approval objects, or
 sender policy. It is a mail account with an HTTP surface; what the agent does
 with a body belongs to the harness.
+
+## Remote MCP
+
+Connect a Streamable HTTP client to `https://your-host.example/mcp`. Set the
+`Authorization` header to `Bearer <live account-bound key>`. Send it on every
+request. Use one connection per mailbox account and restrict each connection
+to its intended agent. The server checks the key and current permissions for
+each request. It does not keep a shared MCP login or accept session cookies.
+
+Use a member account with inbox access. A domain-scoped key must cover every
+mailbox assigned to that account. Administrator, test, revoked and send-only
+keys cannot connect. Keep `PUBLIC_URL` equal to your external origin and have
+the reverse proxy preserve the HTTP Host and Authorization headers.
+
+| Task | Tools |
+| --- | --- |
+| Find incoming mail | `list_inboxes`, `list_threads`, `thread_counts` |
+| Read mail | `get_thread`, `download_attachment` (base64 up to 5 MiB, use REST for larger files) |
+| Send mail | `send`, `reply` |
+| Organize threads | `mark_read`, `set_thread_state`, `set_label` |
+| Trust declarations | `trusted_senders`, `add_trusted_sender`, `remove_trusted_sender` |
+| Notifications | `get_notifications`, `configure_notifications`, `clear_notifications`, `test_notifications`, `notification_history`, `retry_notification` |
+
+Use `tools/list` for the input schemas. Pass `threadId` to `get_thread`. To
+answer a specific message, pass both `threadId` and `emailId` to `reply`.
+Without an email ID the latest incoming message supplies the recipient.
+Reuse the same `idempotencyKey` when retrying a send or reply.
+
+The Rust server accepts named mailbox operations only. No JavaScript evaluator,
+generic HTTP proxy or administrative tools are available remotely.
+
+## Inbox notifications
+
+Open **Inbox → My notifications**, choose a mailbox and configure your
+webhook. **Manage** opens the searchable sender list. Each account has
+one personal destination per mailbox. Adding a sender here leaves trust
+declarations and ordinary mail delivery unchanged.
+
+Use a browser session with mailbox access or a live member key as described
+above. The server derives the user from the credential. All paths below are
+relative to `/api/inbox/inboxes/{id}/notifications`.
+
+| Request | Effect |
+| --- | --- |
+| `GET` | Return `mode`, `senders`, `authenticatedInbound` and the destination `origin` only. |
+| `PATCH` | Update only the supplied fields. Supply URL and signing secret together. |
+| `DELETE` | Disconnect and delete the personal list, queue and history. |
+| `POST /test` | Queue an explicit `email.test` event even when off. A receiver without filters may start a run. |
+| `GET /deliveries` | Return the last 50 receipts in `data`. Each includes ID, status, attempts, last HTTP status and creation time in Unix seconds. |
+| `POST /deliveries/{delivery}/retry` | Requeue a failed delivery with the same ID and body. |
+
+Use `off` (default), `all` or `selected`. An empty selected list wakes nobody.
+Set `senders` to replace the list, or use `addSender` or `removeSender` for
+one atomic edit. Each accepts an exact email address. Wildcards and domains
+are excluded. For example, after registering the webhook, change your own list
+with a bound credential.
+
+```sh
+curl -X PATCH "$BASE/api/inbox/inboxes/$INBOX_ID/notifications" \
+  -H "Authorization: Bearer $EMAILFLARE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"selected","addSender":"owner@example.org"}'
+```
+
+To register or rotate, supply `url` and `secret` via the dashboard or a
+secure API client. The URL must use a public HTTPS hostname. Private network
+addresses and redirects are blocked. Use a Standard Webhooks secret in
+`whsec_<base64>` format with at least 16 decoded bytes. The full URL and
+secret are write-only in the API. Protect the SQLite volume and its backups
+as credentials. Changing destinations cancels outstanding deliveries.
+Disabling notifications cancels queued mail events. Removing membership
+clears that member's subscription and history.
+
+**Selected senders** requires `INBOUND_SECRET` and the operator setting
+`TRUST_INBOUND_AUTH_RESULTS=1`. Enable it only when every trusted relay
+prepends the receiving MX's own Authentication-Results field before forwarding
+raw mail. A relay secret alone cannot verify a sender. The topmost result
+must report DMARC pass and the message must have one From address matching
+the normalized list. This checks the sending domain, without granting any
+authority to the contents of the email. Failed or absent authentication
+leaves the message available in the mailbox. The all-senders option sends
+notifications for all accepted messages, including unauthenticated mail.
+
+### Delivery contract
+
+Each newly stored message creates a durable event for each matched account
+in the same SQLite transaction. A repeated Message-ID is deduplicated within
+its mailbox. The same ID can be delivered to another mailbox. Messages
+without a Message-ID cannot be deduplicated this way.
+
+```json
+{
+  "type": "email.received",
+  "timestamp": "2026-12-12T19:30:00Z",
+  "data": {"inboxId": "inbox-1", "emailId": "message-2", "threadId": "thread-3"}
+}
+```
+
+A test event has type `email.test` and only `inboxId` in `data`. Configure
+a Standard Webhooks receiver for `email.received` and copy its URL and secret
+to the mailbox settings. After verifying the signature, use `threadId` to
+fetch the thread through REST or MCP and select the message by `emailId`.
+Mail content stays out of the webhook.
+
+Verify the Standard Webhooks headers `webhook-id`, `webhook-timestamp` and
+`webhook-signature`. The signature is `v1,` followed by the base64 HMAC-SHA256
+of `<id>.<unix-seconds>.<raw-body>` using the decoded secret. Check timestamp
+freshness and deduplicate by delivery ID. A retry re-signs the same bytes and ID.
+
+A 2xx response acknowledges receipt. Timeouts, connection failures, 408,
+429 and 5xx responses retry with exponential backoff starting at five seconds,
+capped at one hour, up to 16 attempts. Other responses fail immediately.
+Completed delivery history expires seven days after creation.
 
 ## Webhooks
 

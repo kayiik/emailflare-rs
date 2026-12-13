@@ -35,7 +35,12 @@ The key is shown once. Copy it then.
 
 ## 3. Hand it to the harness
 
-The agent needs two values and one file:
+For remote access add a Streamable HTTP MCP connection at
+`https://mail.yourdomain.com/mcp` with the live account key in the Bearer
+header. Limit the connection to the intended agent. See [remote MCP](API.md#remote-mcp)
+and [inbox notifications](API.md#inbox-notifications).
+
+For the local client, use these environment variables:
 
 ```bash
 EMAILFLARE_URL=https://mail.yourdomain.com

@@ -68,8 +68,8 @@ trusted_senders(
 
 Rules:
 
-- **Per inbox.** `agentx@hyxa.com` trusting `ysada@xhad.com` affects `agentx`'s
-  inbox only. Not the domain, not the instance, not the reverse direction.
+- **Per inbox.** When `agent@example.org` trusts `alex@partner.example`, only
+  that inbox sees the label. Trust is directional.
 - **Writable by any member of that inbox** — the agent's own key or a human
   session. That follows from ownership: the agent owns its mailbox.
 - **Grants nothing.** It does not bypass spam scoring, skip the unknown-recipient

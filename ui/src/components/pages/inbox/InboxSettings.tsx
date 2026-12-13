@@ -952,9 +952,10 @@ export default function InboxSettings({ initialInboxes, initialDomains }: InboxS
 
 						<div className="flex flex-col gap-3">
 							<div className="flex flex-col gap-2">
-								<Label className="text-xs">Sender</Label>
+								<Label className="text-xs" htmlFor="trusted-sender">Sender</Label>
 								<Input
-									placeholder="agent@partner.com or partner.com"
+									id="trusted-sender"
+									placeholder="agent@partner.example or partner.example"
 									value={trustedSender}
 									onChange={(e) => setTrustedSender(e.target.value)}
 									onKeyDown={(e) => {

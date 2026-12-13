@@ -20,6 +20,8 @@ pub struct Config {
     pub mail_driver: MailDriver,
     pub cf_daily_limit: i64,
     pub inbound_secret: Option<String>,
+    /// The operator guarantees the first result comes from the receiving MX.
+    trust_inbound_auth_results: bool,
     pub auto_verify_domains: bool,
     /// When set, `POST /api/setup` requires this exact token.
     pub setup_token: Option<String>,
@@ -82,6 +84,8 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1000),
             inbound_secret: env::var("INBOUND_SECRET").ok().filter(|v| !v.is_empty()),
+            trust_inbound_auth_results: env::var("TRUST_INBOUND_AUTH_RESULTS")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
             auto_verify_domains: env::var("AUTO_VERIFY_DOMAINS")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
@@ -94,6 +98,10 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(600),
         })
+    }
+
+    pub fn authenticated_inbound(&self) -> bool {
+        self.inbound_secret.is_some() && self.trust_inbound_auth_results
     }
 
     pub fn cloudflare_ready(&self) -> bool {

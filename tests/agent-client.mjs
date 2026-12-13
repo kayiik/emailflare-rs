@@ -217,6 +217,15 @@ await mail.setState(sent.threadId, { starred: false, archived: false });
 await mail.markRead(sent.threadId);
 check("client markRead", true);
 
+const initial = await mail.getNotifications(inbox.id);
+check("client notifications default off", initial.mode === "off" && initial.origin === null);
+const changed = await mail.configureNotifications(inbox.id, { addSender: "owner@example.org" });
+check("notification sender added", changed.senders.includes("owner@example.org"));
+await mail.configureNotifications(inbox.id, { removeSender: "owner@example.org" });
+check("notification sender removed", !(await mail.getNotifications(inbox.id)).senders.length);
+check("empty notification history", (await mail.notificationHistory(inbox.id)).length === 0);
+await mail.clearNotifications(inbox.id);
+
 const trusted = await mail.addTrustedSender(inbox.id, {
   sender: "partner.test",
   scope: "domain",

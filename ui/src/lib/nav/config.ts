@@ -1,6 +1,7 @@
 import {
 	Activity,
 	Archive,
+	Bell,
 	FileText,
 	FlaskConical,
 	Globe,
@@ -101,6 +102,13 @@ export const INBOX_TEST: NavItem = {
 };
 
 export const INBOX_WORKFLOWS: NavItem[] = [
+	{
+		title: "My notifications",
+		description: "Webhook and sender preferences for each mailbox",
+		href: "/inbox/notifications",
+		icon: Bell,
+		keywords: ["webhook", "allowlist", "senders"],
+	},
 	{
 		title: "Contacts",
 		description: "People you have emailed with",

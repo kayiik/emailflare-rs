@@ -1,3 +1,5 @@
+pub(super) mod mcp;
+
 use std::collections::HashMap;
 
 use crate::auth::CurrentUser;
@@ -163,18 +165,17 @@ pub(crate) async fn ensure_inbox_with_mode(
     display_name: Option<String>,
     mode: &str,
 ) -> AppResult<(String, bool)> {
-    if let Some(id) = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM inboxes WHERE email = ? LIMIT 1",
-    )
-    .bind(email)
-    .fetch_optional(&state.db)
-    .await?
+    if let Some(id) =
+        sqlx::query_scalar::<_, String>("SELECT id FROM inboxes WHERE email = ? LIMIT 1")
+            .bind(email)
+            .fetch_optional(&state.db)
+            .await?
     {
         return Ok((id, false));
     }
 
-    let display_name = display_name
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(email).to_string());
+    let display_name =
+        display_name.unwrap_or_else(|| email.split('@').next().unwrap_or(email).to_string());
     let (configured, error) = routing_status(state, email).await;
     let id = new_id();
     sqlx::query(
@@ -193,10 +194,7 @@ pub(crate) async fn ensure_inbox_with_mode(
 }
 
 /// The row fields this endpoint echoes back after creation.
-async fn inbox_summary(
-    state: &SharedState,
-    id: &str,
-) -> AppResult<(String, bool, Option<String>)> {
+async fn inbox_summary(state: &SharedState, id: &str) -> AppResult<(String, bool, Option<String>)> {
     let row = sqlx::query_as::<_, (String, i64, Option<String>)>(
         "SELECT display_name, routing_configured, routing_error FROM inboxes WHERE id = ? LIMIT 1",
     )
@@ -205,7 +203,6 @@ async fn inbox_summary(
     .await?;
     Ok((row.0, row.1 == 1, row.2))
 }
-
 
 /// Email Routing configuration is owned by Cloudflare. The standalone server
 /// records whether the zone is connected; the catch-all rule still has to point
@@ -368,7 +365,11 @@ async fn remove_member(
 // may manage it — the owner's discipline, not an admin policy.
 
 /// The inbox, if the caller is an admin or a member of it.
-async fn inbox_for_member(state: &SharedState, user: &CurrentUser, id: &str) -> AppResult<Inbox> {
+pub(super) async fn inbox_for_member(
+    state: &SharedState,
+    user: &CurrentUser,
+    id: &str,
+) -> AppResult<Inbox> {
     let inbox = sqlx::query_as::<_, Inbox>("SELECT * FROM inboxes WHERE id = ? LIMIT 1")
         .bind(id)
         .fetch_optional(&state.db)
@@ -527,17 +528,17 @@ const ALL_MESSAGES_CTE: &str = "
                p.name AS counterparty_name, p.id AS person_id,
                ie.subject, ie.body_text, ie.received_at AS timestamp,
                CASE WHEN ie.is_read = 0 THEN 1 ELSE 0 END AS is_unread
-        FROM inbox_emails ie LEFT JOIN people p ON p.id = ie.person_id
+        FROM inbox_emails ie LEFT JOIN people p ON p.id = ie.person_id AND p.inbox_address=ie.inbox_address
         UNION ALL
         SELECT se.id, se.thread_id, se.from_address AS inbox_address,
                se.to_address AS counterparty_email, p.name AS counterparty_name, p.id AS person_id,
                se.subject, se.body_text, se.sent_at AS timestamp, 0 AS is_unread
-        FROM sent_inbox_emails se LEFT JOIN people p ON p.id = se.person_id
+        FROM sent_inbox_emails se LEFT JOIN people p ON p.id = se.person_id AND p.inbox_address=se.from_address
     )";
 
 fn latest(column: &str) -> String {
     format!(
-        "COALESCE((SELECT {} FROM all_messages m2 WHERE m2.thread_id = m.thread_id AND m2.{} IS NOT NULL ORDER BY timestamp DESC LIMIT 1), MIN(m.{}))",
+        "COALESCE((SELECT {} FROM all_messages m2 WHERE m2.thread_id = m.thread_id AND m2.inbox_address = m.inbox_address AND m2.{} IS NOT NULL ORDER BY timestamp DESC LIMIT 1), MIN(m.{}))",
         column, column, column
     )
 }
@@ -550,8 +551,8 @@ fn thread_list_sql() -> String {
                 {counterparty} AS counterparty_email,
                 {name} AS counterparty_name,
                 {person} AS person_id,
-                COALESCE((SELECT subject FROM all_messages m2 WHERE m2.thread_id = m.thread_id AND m2.subject IS NOT NULL AND m2.subject != '' ORDER BY timestamp DESC LIMIT 1), '(No subject)') AS subject,
-                (SELECT body_text FROM all_messages m2 WHERE m2.thread_id = m.thread_id AND m2.body_text IS NOT NULL ORDER BY timestamp DESC LIMIT 1) AS latest_snippet,
+                COALESCE((SELECT subject FROM all_messages m2 WHERE m2.thread_id = m.thread_id AND m2.inbox_address = m.inbox_address AND m2.subject IS NOT NULL AND m2.subject != '' ORDER BY timestamp DESC LIMIT 1), '(No subject)') AS subject,
+                (SELECT body_text FROM all_messages m2 WHERE m2.thread_id = m.thread_id AND m2.inbox_address = m.inbox_address AND m2.body_text IS NOT NULL ORDER BY timestamp DESC LIMIT 1) AS latest_snippet,
                 MAX(m.timestamp) AS last_message_at,
                 SUM(m.is_unread) AS unread_count,
                 COUNT(m.id) AS total_count,
@@ -939,20 +940,19 @@ async fn can_access_thread(
     if user.is_admin() {
         return Ok(true);
     }
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM inbox_emails WHERE thread_id = ? AND inbox_address IN
-            (SELECT i.email FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ?)
-         UNION SELECT 1 FROM sent_inbox_emails WHERE thread_id = ? AND from_address IN
-            (SELECT i.email FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ?)
-         LIMIT 1",
-    )
-    .bind(thread_id)
-    .bind(&user.id)
-    .bind(thread_id)
-    .bind(&user.id)
-    .fetch_optional(&state.db)
-    .await?;
-    Ok(found.is_some())
+    // Old installs could resolve a References header across mailboxes. Never
+    // expose a whole legacy thread on the strength of one accessible message.
+    let allowed: i64 = sqlx::query_scalar(
+        "WITH addresses AS (
+            SELECT inbox_address AS address FROM inbox_emails WHERE thread_id=?
+            UNION SELECT from_address FROM sent_inbox_emails WHERE thread_id=?
+         )
+         SELECT count(*)>0 AND count(*)=count(i.email)
+         FROM addresses a LEFT JOIN (
+            SELECT i.email FROM inboxes i JOIN inbox_members im ON i.id=im.inbox_id WHERE im.user_id=?
+         ) i ON a.address=i.email",
+    ).bind(thread_id).bind(thread_id).bind(&user.id).fetch_one(&state.db).await?;
+    Ok(allowed != 0)
 }
 
 async fn thread_detail(
@@ -1046,7 +1046,6 @@ async fn thread_detail(
         .fetch_all(&state.db)
         .await?;
     let mut trusted: Vec<TrustedSender> = Vec::new();
-    let mut corresponded = false;
     if let Some(address) = thread_inbox.as_deref() {
         let rows = sqlx::query_as::<_, (String, String, i64)>(
             "SELECT ts.sender, ts.scope, ts.include_subdomains \
@@ -1064,26 +1063,26 @@ async fn thread_detail(
                 include_subdomains: include_subdomains == 1,
             })
             .collect();
-        if let Some(person) = person_email.as_deref() {
-            corresponded = sqlx::query_scalar::<_, i64>(
-                "SELECT 1 FROM sent_inbox_emails \
-                 WHERE from_address = ? AND lower(to_address) = ? LIMIT 1",
-            )
-            .bind(address)
-            .bind(person)
-            .fetch_optional(&state.db)
-            .await?
-            .is_some();
-        }
     }
 
+    // References can join replies from different authors. A thread's first
+    // contact is not necessarily the sender of the message being answered.
+    let authors: HashMap<String, (String,bool)> = sqlx::query_as::<_,(String,String,bool)>(
+        "SELECT DISTINCT p.id,p.email,EXISTS(
+           SELECT 1 FROM sent_inbox_emails se
+           WHERE se.from_address=p.inbox_address AND lower(se.to_address)=p.email)
+         FROM inbox_emails ie JOIN people p ON ie.person_id=p.id AND ie.inbox_address=p.inbox_address
+         WHERE ie.thread_id=?"
+    ).bind(&id).fetch_all(&state.db).await?.into_iter()
+        .map(|(id,email,known)| (id,(email,known))).collect();
     let mut messages: Vec<(String, Value)> = Vec::new();
     for email in &inbound {
-        let sender = person_email
-            .clone()
-            .unwrap_or_else(|| email.inbox_address.clone());
+        let (sender, corresponded) = authors
+            .get(&email.person_id)
+            .map(|(address, known)| (address.as_str(), *known))
+            .unwrap_or(("", false));
         let label = trust::label(
-            &sender,
+            sender,
             &trusted,
             &local_domains,
             email.dmarc.as_deref(),
@@ -1692,10 +1691,7 @@ async fn download_attachment(
             // `type/subtype`; parameters are stripped and anything malformed
             // falls back to octet-stream. A caller that wants to handle the
             // file (an agent's PDF or image tooling) needs the real type.
-            (
-                header::CONTENT_TYPE,
-                attachment_media_type(&content_type),
-            ),
+            (header::CONTENT_TYPE, attachment_media_type(&content_type)),
             // Always a download, in every case, including `text/html` and
             // `image/svg+xml`: nothing sender-controlled renders as a document
             // on this origin.
@@ -1754,7 +1750,11 @@ fn content_disposition(filename: &str) -> String {
         })
         .collect();
     let ascii = ascii.trim();
-    let ascii = if ascii.is_empty() { "attachment" } else { ascii };
+    let ascii = if ascii.is_empty() {
+        "attachment"
+    } else {
+        ascii
+    };
     let mut encoded = String::with_capacity(filename.len());
     for byte in filename.bytes() {
         if is_mime_token_byte(byte) {
@@ -1923,7 +1923,9 @@ struct ComposeInput {
     attachments: Option<Vec<ComposeAttachment>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
 struct ComposeAttachment {
     filename: String,
     content: String,

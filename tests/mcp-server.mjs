@@ -1,4 +1,4 @@
-// Protocol and sandbox checks for mcp/server.mjs.
+// Protocol checks for the remote Rust endpoint and the local mcp/server.mjs sandbox.
 //
 // The server is spawned exactly as an MCP client would spawn it, and driven
 // over newline-delimited JSON-RPC. The live checks create their own domain,
@@ -106,6 +106,24 @@ const key = await jsonFetch("/api/keys", {
 });
 check("bound key created", key.res.status < 300 && /^eflive_/.test(key.data?.key ?? ""), key.res.status);
 const token = key.data?.key;
+
+// The remote transport must never expose the local code evaluator.
+async function remote(method, params, auth = { authorization: `Bearer ${token}` }) {
+  return jsonFetch("/mcp", {
+    method: "POST",
+    headers: { accept: "application/json, text/event-stream", ...auth },
+    body: { jsonrpc: "2.0", id: 1, method, params },
+  });
+}
+const sessionOnly = await remote("tools/list", {}, admin);
+check("remote MCP rejects browser sessions", sessionOnly.res.status === 401);
+const catalog = await remote("tools/list", {});
+const names = catalog.data?.result?.tools?.map((tool) => tool.name) ?? [];
+check("remote MCP offers named mailbox tools", names.includes("reply") && names.includes("get_notifications"));
+check("remote MCP has no execute tool", !names.includes("execute"));
+const prefs = await remote("tools/call", { name: "get_notifications", arguments: { inboxId: inbox.id } });
+const settings = JSON.parse(prefs.data?.result?.content?.[0]?.text ?? "null");
+check("remote MCP reads personal preferences", Array.isArray(settings?.senders));
 
 // Seed one inbound thread so the live search has something to find.
 const raw = [
@@ -246,6 +264,15 @@ try {
     Array.isArray(index.parsed) && index.parsed.length >= 15,
     index.parsed?.length,
   );
+
+  const notifications = await callTool("execute", {
+    code: `const [box] = await mail.listInboxes();
+      await mail.configureNotifications(box.id, { addSender: "owner@example.org" });
+      const prefs = await mail.getNotifications(box.id);
+      await mail.clearNotifications(box.id);
+      return prefs.senders;`,
+  });
+  check("local MCP manages personal notifications", notifications.parsed?.result?.includes("owner@example.org"));
 
   // 4. execute: pure code, no mailbox.
   const arithmetic = await callTool("execute", { code: "return 6 * 7;" });
