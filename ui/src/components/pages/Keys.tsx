@@ -25,6 +25,7 @@ import {
 	DialogFooter,
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { McpConnectors } from "./McpConnectors";
 import { PageHeader, PageShell } from "@/components/app/PageHeader";
 
 function timeAgo(iso: string) {
@@ -311,10 +312,13 @@ export default function KeysPage({ initialKeys }: KeysPageProps = {}) {
 					</>
 				}
 				actions={
-					<Button onClick={() => setCreating(true)}>
-						<Plus />
-						<span>New API Key</span>
-					</Button>
+					<>
+						<McpConnectors domains={domains} />
+						<Button onClick={() => setCreating(true)}>
+							<Plus />
+							<span>New API Key</span>
+						</Button>
+					</>
 				}
 			/>
 

@@ -4,9 +4,15 @@
 
 The EmailFlare binary serves Streamable HTTP at `/mcp`. Use the external
 origin specified in `PUBLIC_URL`. Set `Authorization: Bearer <key>` in the
-client's protected header settings. Use a separate live member key for each
+client's protected header settings. For direct access use a live member key for each
 account. Limit each connection to the corresponding agent on a multi-agent
 host. No local process is required.
+
+To share one app across several agents, create a [domain connector](../docs/API.md#shared-mcp-connectors)
+in **API keys → MCP connectors**. Store its key in the protected Bearer header.
+Every tool call needs the agent's `inbox` address and a matching `mailboxToken`.
+The token is sensitive and may be visible to the model. Any agent using that
+connector can use a valid pair it learns. Keep API keys out of tool arguments.
 
 The remote server exposes the [mailbox tools](../docs/API.md#remote-mcp)
 through the same authorization checks as REST. It never evaluates code.

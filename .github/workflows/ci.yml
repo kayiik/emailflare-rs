@@ -69,6 +69,9 @@ jobs:
       - name: Check API docs
         run: python3 tests/api-docs.py
 
+      - name: Remote MCP and inbox notification checks
+        run: python3 tests/inbox-notifications.py
+
       - name: Start server
         run: |
           rm -rf data

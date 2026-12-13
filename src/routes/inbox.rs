@@ -85,9 +85,10 @@ async fn list_inboxes(
             .await?
     } else {
         sqlx::query_as::<_, Inbox>(
-            "SELECT i.* FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ? ORDER BY i.created_at DESC",
+            "SELECT i.* FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ? AND (?2 IS NULL OR i.id=?2) ORDER BY i.created_at DESC",
         )
         .bind(&user.id)
+        .bind(user.mcp_inbox())
         .fetch_all(&state.db)
         .await?
     };
@@ -380,6 +381,9 @@ pub(super) async fn inbox_for_member(
     user: &CurrentUser,
     id: &str,
 ) -> AppResult<Inbox> {
+    if user.mcp_inbox().is_some_and(|bound| bound != id) {
+        return Err(AppError::forbidden("Mailbox mismatch"));
+    }
     let inbox = sqlx::query_as::<_, Inbox>("SELECT * FROM inboxes WHERE id = ? LIMIT 1")
         .bind(id)
         .fetch_optional(&state.db)
@@ -640,9 +644,10 @@ async fn assigned_inbox_emails(state: &SharedState, user: &CurrentUser) -> AppRe
         return Ok(Vec::new());
     }
     Ok(sqlx::query_scalar::<_, String>(
-        "SELECT i.email FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ?",
+        "SELECT i.email FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ? AND (?2 IS NULL OR i.id=?2)",
     )
     .bind(&user.id)
+    .bind(user.mcp_inbox())
     .fetch_all(&state.db)
     .await?)
 }
@@ -959,9 +964,9 @@ async fn can_access_thread(
          )
          SELECT count(*)>0 AND count(*)=count(i.email)
          FROM addresses a LEFT JOIN (
-            SELECT i.email FROM inboxes i JOIN inbox_members im ON i.id=im.inbox_id WHERE im.user_id=?
+            SELECT i.email FROM inboxes i JOIN inbox_members im ON i.id=im.inbox_id WHERE im.user_id=? AND (?4 IS NULL OR i.id=?4)
          ) i ON a.address=i.email",
-    ).bind(thread_id).bind(thread_id).bind(&user.id).fetch_one(&state.db).await?;
+    ).bind(thread_id).bind(thread_id).bind(&user.id).bind(user.mcp_inbox()).fetch_one(&state.db).await?;
     Ok(allowed != 0)
 }
 
@@ -1967,10 +1972,11 @@ async fn compose(
 
     if !user.is_admin() {
         let assigned: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ? AND i.email = ? LIMIT 1",
+            "SELECT 1 FROM inboxes i JOIN inbox_members im ON i.id = im.inbox_id WHERE im.user_id = ? AND i.email = ? AND (?3 IS NULL OR i.id=?3) LIMIT 1",
         )
         .bind(&user.id)
         .bind(&from)
+        .bind(user.mcp_inbox())
         .fetch_optional(&state.db)
         .await?;
         if assigned.is_none() {
@@ -1985,8 +1991,13 @@ async fn compose(
     let idempotency_key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .filter(|k| !k.is_empty());
+        .filter(|k| !k.is_empty())
+        // A member can have two agents retrying with the same key. A newline
+        // keeps the internal namespace disjoint from valid HTTP header values.
+        .map(|key| match user.mcp_inbox() {
+            Some(id) => format!("mcp\n{id}\n{key}"),
+            None => key.to_owned(),
+        });
     if let Some(key) = idempotency_key.as_deref() {
         if let Some(cached) = cached_compose(&state, &user.id, key).await? {
             return Ok(Json(cached));

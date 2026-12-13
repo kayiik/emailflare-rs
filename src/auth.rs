@@ -162,6 +162,8 @@ pub enum AuthSource {
     /// An API key bound to a user (`api_keys.user_id`). Carries the key id so
     /// callers can attribute the request and rate-limit per token.
     ApiKey(String),
+    /// Set only after authenticating both MCP credentials for this call.
+    McpMailbox { inbox_id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +178,14 @@ pub struct CurrentUser {
 }
 
 impl CurrentUser {
+    /// Restrict even a member of multiple inboxes to the one in the grant.
+    pub fn mcp_inbox(&self) -> Option<&str> {
+        match &self.source {
+            AuthSource::McpMailbox { inbox_id } => Some(inbox_id),
+            _ => None,
+        }
+    }
+
     /// Personal notifications and remote MCP require live, account-scoped credentials.
     pub async fn require_mailbox_key(&self, state: &SharedState) -> AppResult<()> {
         let AuthSource::ApiKey(ref key) = self.source else {
@@ -216,7 +226,7 @@ impl CurrentUser {
     pub fn require_session(&self) -> AppResult<()> {
         match self.source {
             AuthSource::Session => Ok(()),
-            AuthSource::ApiKey(_) => Err(AppError::forbidden(
+            AuthSource::ApiKey(_) | AuthSource::McpMailbox { .. } => Err(AppError::forbidden(
                 "This endpoint requires a browser session; API tokens cannot manage credentials",
             )),
         }
@@ -238,7 +248,7 @@ impl CurrentUser {
         }
     }
 
-    fn from_user(user: crate::models::SessionUser, source: AuthSource) -> Self {
+    pub(crate) fn from_user(user: crate::models::SessionUser, source: AuthSource) -> Self {
         let access_types = if user.user_type == "admin" {
             vec!["inbox".into(), "api".into(), "tester".into()]
         } else {
@@ -259,7 +269,7 @@ impl CurrentUser {
 const SESSION_USER_COLUMNS: &str =
     "id, name, email, user_type, access_types, token_version, login_disabled, created_at";
 
-fn bearer_token(headers: &header::HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &header::HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
