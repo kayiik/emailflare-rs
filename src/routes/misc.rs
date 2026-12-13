@@ -92,19 +92,23 @@ async fn create_invite(
     let token = crate::util::random_hex(24);
     let id = new_id();
     let expires = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
-    sqlx::query(
-        "INSERT INTO invites (id, email, token_hash, created_by, user_type, access_types, expires_at, used, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+    let issued = sqlx::query(
+        "INSERT INTO invites (id, email, token_hash, created_by, user_type, access_types, expires_at, used, created_at)
+         SELECT ?, ?, ?, id, ?, ?, ?, 0, ? FROM users WHERE id=? AND user_type='admin'",
     )
     .bind(&id)
     .bind(&email)
     .bind(crate::util::sha256_hex(&token))
-    .bind(&user.id)
     .bind(&user_type)
     .bind(serde_json::to_string(&access_types)?)
     .bind(&expires)
     .bind(now_iso())
+    .bind(&user.id)
     .execute(&state.db)
     .await?;
+    if issued.rows_affected() == 0 {
+        return Err(AppError::forbidden("Admin access required"));
+    }
 
     crate::audit::write_audit(
         &state,
@@ -170,38 +174,42 @@ async fn accept_invite(
         ));
     }
 
+    // Recheck after hashing without holding a database write lock. Revoking
+    // either party or redeeming this invite elsewhere invalidates the claim.
+    let password_hash = hash_password_async(input.password).await?;
+    let mut tx = state.db.begin().await?;
+    let invite_id = sqlx::query_scalar::<_, String>(
+        "UPDATE invites SET used=1 WHERE token_hash=? AND used=0
+         AND julianday(expires_at)>julianday('now') RETURNING id",
+    )
+    .bind(crate::util::sha256_hex(&token))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::not_found("Invite not found or expired"))?;
     let id = new_id();
-    let inserted = sqlx::query(
+    sqlx::query(
         "INSERT INTO users (id, name, email, password_hash, user_type, access_types, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(input.name.trim())
     .bind(&row.0)
-    .bind(hash_password_async(input.password.clone()).await?)
+    .bind(password_hash)
     .bind(&row.1)
     .bind(&row.2)
     .bind(now_iso())
-    .execute(&state.db)
-    .await;
-    if inserted.is_err() {
-        return Err(AppError::conflict(
-            "An account with that email already exists",
-        ));
-    }
+    .execute(&mut *tx)
+    .await?;
 
-    sqlx::query("UPDATE invites SET used = 1 WHERE token_hash = ?")
-        .bind(crate::util::sha256_hex(&token))
-        .execute(&state.db)
-        .await?;
-    crate::audit::write_audit(
-        &state,
+    crate::audit::insert(
+        &mut *tx,
         Some(&id),
         "invite.accept",
         Some("invite"),
-        Some(&id),
+        Some(&invite_id),
         None,
     )
     .await?;
+    tx.commit().await?;
 
     let cookie = session_cookie(&state.cfg.session_secret, &id, 0, false)?;
     Ok((
@@ -421,10 +429,9 @@ impl CreatedUser {
 
 /// Validates and inserts an account.
 async fn insert_user(
-    state: &SharedState,
+    db: &mut sqlx::SqliteConnection,
     actor: &str,
     input: CreateUserInput,
-    action: &str,
 ) -> AppResult<CreatedUser> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
@@ -451,16 +458,6 @@ async fn insert_user(
         )));
     }
 
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE email = ? LIMIT 1")
-        .bind(&email)
-        .fetch_optional(&state.db)
-        .await?;
-    if exists.is_some() {
-        return Err(AppError::conflict(
-            "An account with that email already exists",
-        ));
-    }
-
     let id = new_id();
     let now = now_iso();
     let login_disabled = i64::from(input.login_disabled.unwrap_or(true));
@@ -469,7 +466,7 @@ async fn insert_user(
     let access_json = json!(access_types).to_string();
 
     let inserted = sqlx::query(
-        "INSERT INTO users (id, name, email, password_hash, user_type, access_types, login_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users (id, name, email, password_hash, user_type, access_types, login_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING",
     )
     .bind(&id)
     .bind(&name)
@@ -479,18 +476,18 @@ async fn insert_user(
     .bind(&access_json)
     .bind(login_disabled)
     .bind(&now)
-    .execute(&state.db)
-    .await;
-    if inserted.is_err() {
+    .execute(&mut *db)
+    .await?;
+    if inserted.rows_affected() == 0 {
         return Err(AppError::conflict(
             "An account with that email already exists",
         ));
     }
 
-    crate::audit::write_audit(
-        state,
+    crate::audit::insert(
+        &mut *db,
         Some(actor),
-        action,
+        "user.create",
         Some("user"),
         Some(&id),
         Some(&email),
@@ -519,22 +516,57 @@ async fn create_user(
     user.require_admin()?;
     let display_name = input.display_name.clone();
     let wants_inbox = input.create_inbox.unwrap_or(false);
-    let created = insert_user(&state, &user.id, input, "user.create").await?;
+    let mut tx = state.db.begin().await?;
+    let created = insert_user(&mut tx, &user.id, input).await?;
 
     let mut inbox_id = None;
     let mut inbox_created = false;
     if wants_inbox {
-        let (id, created_now) =
-            crate::routes::inbox::ensure_inbox(&state, &created.email, display_name).await?;
+        // Mail and contacts are keyed by address, even if an old inbox row
+        // was removed. Never give a replacement account access implicitly.
+        let has_history: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inbox_emails WHERE inbox_address=?1)
+                 OR EXISTS (SELECT 1 FROM sent_inbox_emails WHERE from_address=?1)
+                 OR EXISTS (SELECT 1 FROM people WHERE inbox_address=?1)
+                 OR EXISTS (SELECT 1 FROM sequence_enrollments WHERE from_address=?1)
+                 OR EXISTS (SELECT 1 FROM inboxes i WHERE i.email=?1 AND (
+                     EXISTS (SELECT 1 FROM inbox_members WHERE inbox_id=i.id)
+                     OR EXISTS (SELECT 1 FROM inbox_notifications WHERE inbox_id=i.id)
+                     OR EXISTS (SELECT 1 FROM trusted_senders WHERE inbox_id=i.id)))",
+        )
+        .bind(&created.email)
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_history {
+            return Err(AppError::conflict(
+                "This mailbox already has members, settings or history. Create the account without a mailbox and grant access separately.",
+            ));
+        }
+        let (id, created_now) = crate::routes::inbox::ensure_inbox_with_mode(
+            &state,
+            &mut tx,
+            &created.email,
+            display_name,
+            "thread",
+        )
+        .await?;
+        if created_now {
+            sqlx::query("UPDATE inboxes SET personal_owner_id=? WHERE id=?")
+                .bind(&created.id)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query("INSERT OR IGNORE INTO inbox_members (inbox_id, user_id) VALUES (?, ?)")
             .bind(&id)
             .bind(&created.id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
         inbox_id = Some(id);
         inbox_created = created_now;
     }
 
+    tx.commit().await?;
     let mut body = created.to_json();
     body["inboxId"] = json!(inbox_id);
     body["inboxCreated"] = json!(inbox_created);
@@ -652,15 +684,17 @@ async fn delete_user(
     if id == user.id {
         return Err(AppError::bad_request("Cannot delete own account"));
     }
+    // 0010 cascades credential and membership cleanup inside this transaction.
+    let mut tx = state.db.begin().await?;
     let result = sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(&id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     if result.rows_affected() == 0 {
         return Err(AppError::not_found("User not found"));
     }
-    crate::audit::write_audit(
-        &state,
+    crate::audit::insert(
+        &mut *tx,
         Some(&user.id),
         "user.delete",
         Some("user"),
@@ -668,6 +702,7 @@ async fn delete_user(
         None,
     )
     .await?;
+    tx.commit().await?;
     Ok(Json(json!({ "deleted": true })))
 }
 

@@ -270,15 +270,25 @@ Backup codes are single-use and stored hashed.
   `inboxId` and `inboxCreated`. The password is a random value that is never
   returned; with `loginDisabled` (the default) the account cannot sign in
   through the browser and exists for its API key. With `createInbox` the mailbox
-  for that address is created (or reused) and the account is added as a member;
-  `inboxId` is `null` when it is off. `409` if the email exists, `400` for an
-  unknown access type.
+  for that address is created or an empty mailbox is reused. The account
+  becomes a member. An existing account, membership, mailbox settings or mail history returns `409`
+  without creating a user. To grant access to existing mail, set
+  `createInbox: false` and explicitly add the member after review.
+  `inboxId` is `null` when mailbox creation is off. Unknown access types
+  return `400`.
 - `GET /api/admin/users` → array of
   `{ id, name, email, user_type, access_types, login_disabled, created_at }`
 - `PATCH /api/admin/users/{id}` accepts `{ "name", "userType", "accessTypes" }`
 - `PATCH /api/admin/users/{id}/permissions` accepts `{ "accessTypes": ["inbox", "api"] }`
   and updates only the permissions
-- `DELETE /api/admin/users/{id}` removes the user (not yourself)
+- `DELETE /api/admin/users/{id}` revokes another account in one transaction.
+  Bound keys, memberships, personal notifications, recovery credentials,
+  push subscriptions and cached compose responses are removed. Pending
+  sends tied to a deleted key and unused invites from or to the account are cancelled. Only empty personal mailboxes
+  created with the account after migration 0010 are removed. Shared and
+  pre-existing mailboxes, messages, attachments, contacts, delivery logs
+  and audit records remain available to administrators. A retained inbox
+  can still receive mail until its routing is disabled.
 
 - `POST /api/admin/invites` `{ "email", "userType": "member", "accessTypes": ["inbox"] }`
   → `{ "token": "…", "inviteUrl": "…/invite?token=…", … }`

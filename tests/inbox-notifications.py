@@ -42,6 +42,7 @@ def server(folder, trusted=True):
             raise AssertionError("startup timed out")
         yield
     finally:
+        admin.close()  # Each new server reuses the port, never its predecessor’s sockets.
         proc.terminate()
         proc.wait(timeout=5)
         log.seek(0)
@@ -111,8 +112,14 @@ def upgrade():
              'pass','pass','pass',1,'2026-01-02',0.7)""")
         db.execute("INSERT INTO attachments VALUES ('a','e','a.txt','text/plain','path',4,'2026-01-02')")
         original = db.execute("SELECT * FROM inbox_emails").fetchall()
-        for script in ["0008_inbox_message_ids.sql", "0009_inbox_notifications.sql"]:
-            db.executescript((Path("migrations") / script).read_text())
+        db.execute("INSERT INTO password_resets VALUES ('old','gone','later',0,'today')")
+        db.execute("INSERT INTO inbox_members VALUES ('orphan','gone')")
+        for script in sorted(Path("migrations").glob("*.sql")):
+            if int(script.name.split("_")[0]) > 7:
+                db.executescript(script.read_text())
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert not db.execute("SELECT 1 FROM inbox_members WHERE user_id='gone'").fetchone()
+        assert not db.execute("SELECT 1 FROM password_resets WHERE user_id='gone'").fetchone()
         assert db.execute("SELECT * FROM inbox_emails").fetchall() == original
         assert db.execute("SELECT id FROM attachments WHERE email_id='e'").fetchall() == [("a",)]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
@@ -252,7 +259,89 @@ def run(folder):
         print("PASS  durable retry, personal configuration, clear on membership removal, token revocation")
 
 
+def offboard(folder):
+    admin.cookies.clear()
+    with server(folder):
+        check(admin.post(base + "/api/setup", json={
+            "email": "admin@example.com", "name": "Admin", "password": "password123"}), 201)
+        assert admin.post(base + "/api/domains", json={"name": "inbox.test"}).ok
+        delete = base + "/api/admin/users/"
+        myself = check(admin.get(base + "/api/auth/me"))["id"]
+        assert admin.delete(delete + myself).status_code == 400
+        assert admin.delete(delete + "not-a-user").status_code == 404
+        empty = account("empty")
+        invite = check(admin.post(base + "/api/admin/invites", json={"email": empty["email"]}), 201)
+        assert admin.delete(delete + empty["id"]).ok
+        assert requests.get(base + "/api/invites/" + invite["token"]).status_code == 404
+        assert not any(b["id"] == empty["inboxId"] for b in check(admin.get(base + "/api/inbox/inboxes")))
+        retained, other = account("retained"), account("other")
+        uid, bid = retained["id"], retained["inboxId"]
+        secret_key = key(uid)
+        shared_url = base + "/api/inbox/inboxes/" + other["inboxId"] + "/members"
+        assert admin.post(shared_url, json={"userId": uid}).ok
+        assert admin.post(shared_url, json={"userId": uid}).ok
+        assert admin.post(base + "/api/inbox/inboxes/nonexistent/members", json={"userId": uid}).status_code == 404
+        check(requests.patch(settings(retained), headers=bearer(secret_key), json={**hook, "mode": "all"}))
+        received = receive(retained["email"], "retained")
+        with sqlite3.connect(folder / "mail.db") as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("INSERT INTO password_resets VALUES ('reset',?,'later',0,'today')", (uid,))
+            db.execute("INSERT INTO user_backup_codes VALUES ('backup',?,'hash',NULL,'today')", (uid,))
+            db.execute("INSERT INTO push_subscriptions VALUES ('push',?,'url','key','auth','today')", (uid,))
+            db.execute("INSERT INTO compose_idempotency VALUES (?,'token',200,'{}','today')", (uid,))
+            db.execute("INSERT INTO api_key_domains SELECT ?,id FROM domains", (secret_key["id"],))
+            db.execute("INSERT INTO scheduled_sends VALUES ('future',?,'{}',NULL,'2099','pending','today')",
+                       (secret_key["id"],))
+            db.execute("""CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log WHEN NEW.action='user.delete'
+                          BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+            db.commit()
+            assert admin.delete(delete + uid).status_code == 500
+            assert requests.get(settings(retained), headers=bearer(secret_key)).ok
+            assert db.execute("SELECT count(*) FROM password_resets WHERE user_id=?", (uid,)).fetchone() == (1,)
+            db.execute("DROP TRIGGER fail_audit")
+            db.commit()
+            assert admin.delete(delete + uid).ok
+            assert db.execute("SELECT count(*) FROM audit_log WHERE target_id=? AND action='user.delete'", (uid,)).fetchone() == (1,)
+            for table in ("password_resets", "user_backup_codes", "push_subscriptions", "compose_idempotency",
+                          "inbox_members", "api_keys", "inbox_notifications", "notification_deliveries"):
+                assert not db.execute(f"SELECT 1 FROM {table} WHERE user_id=?", (uid,)).fetchone(), table
+            assert not db.execute("SELECT 1 FROM api_key_domains WHERE api_key_id=?", (secret_key["id"],)).fetchone()
+            assert db.execute("SELECT status FROM scheduled_sends WHERE id='future'").fetchone() == ("cancelled",)
+            assert db.execute("SELECT 1 FROM inbox_emails WHERE id=?", (received["emailId"],)).fetchone()
+            assert db.execute("SELECT 1 FROM inboxes WHERE id=?", (bid,)).fetchone()
+            assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        rpc(secret_key, "tools/list", {}, 401)
+        assert [r["id"] for r in check(admin.get(shared_url))] == [other["id"]]
+        replacement = {"name": "New owner", "email": retained["email"], "createInbox": True}
+        check(admin.post(base + "/api/admin/users", json=replacement), 409)
+        replacement["createInbox"] = False
+        new_user = check(admin.post(base + "/api/admin/users", json=replacement), 201)
+        assert call(key(new_user["id"]), "list_inboxes") == []
+        assert admin.post(shared_url, json={"userId": new_user["id"]}).ok
+        assert admin.delete(delete + other["id"]).ok
+        assert [r["id"] for r in check(admin.get(shared_url))] == [new_user["id"]]
+        check(admin.post(base + "/api/admin/users", json={
+            "name": "Replacement", "email": other["email"], "createInbox": True}), 409)
+
+        # An unused invitation issued by a removed administrator cannot grant access.
+        grant = check(admin.post(base + "/api/admin/invites", json={
+            "email": "temporary@inbox.test", "userType": "admin"}), 201)
+        temporary = requests.Session()
+        check(temporary.post(base + "/api/invites/" + grant["token"], json={
+            "name": "Temporary", "password": "local-invite-test"}), 201)
+        tid = check(temporary.get(base + "/api/auth/me"))["id"]
+        pending = check(temporary.post(base + "/api/admin/invites", json={
+            "email": "pending@inbox.test", "userType": "admin"}), 201)
+        assert admin.delete(delete + tid).ok
+        assert temporary.get(base + "/api/auth/me").status_code == 401
+        check(requests.post(base + "/api/invites/" + pending["token"], json={
+            "name": "Expired", "password": "local-invite-test"}), 404)
+        print("PASS  credential cleanup, atomic rollback, mailbox retention and safe address reuse")
+
+
 if __name__ == "__main__":
     upgrade()
     with tempfile.TemporaryDirectory() as tmp:
         run(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        offboard(Path(tmp))

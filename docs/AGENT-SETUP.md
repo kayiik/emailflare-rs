@@ -22,8 +22,10 @@ This creates three things at once:
 - the membership row that lets the account read that mailbox.
 
 An address that already has an account is refused with `409`. The account may
-belong to a person, and setup should never take one over. If the mailbox exists
-without an account, it is reused and the account is added to it.
+belong to a person, and setup should never take one over. An existing empty
+mailbox can be reused. For an address with prior messages, contacts or
+trust declarations, turn off mailbox creation. Review the history before
+explicitly adding the new account under **Inbox → Settings**.
 
 ## 2. Give it a key
 
