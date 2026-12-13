@@ -35,19 +35,11 @@ pub struct Delivery {
 
 /// Deliver one message through the configured driver.
 ///
-/// `MailDriver::Log` is the zero-dependency default: the message is written to
-/// the log and a synthetic message id is returned. It keeps the whole platform
-/// runnable (setup → domain → key → send → logs) without Cloudflare credentials.
+/// `MailDriver::Log` simulates delivery without logging any part of the message.
 pub async fn deliver(state: &AppState, msg: &OutboundMessage) -> AppResult<Delivery> {
     match state.cfg.mail_driver {
         MailDriver::Log => {
-            tracing::info!(
-                to = %msg.to,
-                from = %msg.from_address,
-                subject = %msg.subject,
-                html = msg.html.as_deref().map(str::len).unwrap_or(0),
-                "maildriver=log delivery"
-            );
+            tracing::info!("maildriver=log simulated delivery");
             Ok(Delivery {
                 id: format!("local-{}", new_id()),
             })
@@ -58,6 +50,8 @@ pub async fn deliver(state: &AppState, msg: &OutboundMessage) -> AppResult<Deliv
                 state.cfg.cf_account_id.as_deref(),
             ) else {
                 return Err(AppError::internal(
+                    "mail_delivery",
+                    "missing_credentials",
                     "Cloudflare credentials are not configured",
                 ));
             };
@@ -107,7 +101,17 @@ pub async fn deliver(state: &AppState, msg: &OutboundMessage) -> AppResult<Deliv
                 .await?;
 
             let status = response.status();
-            let payload: Value = response.json().await.unwrap_or_else(|_| json!({}));
+            let decoded = response.json::<Value>().await;
+            // Classify failures of the shared driver separately from individual
+            // message rejections. Preserve existing responses and retry behavior.
+            if status.is_server_error() {
+                crate::error::report_internal("mail_delivery", "provider_unavailable");
+            } else if status == reqwest::StatusCode::UNAUTHORIZED {
+                crate::error::report_internal("mail_delivery", "provider_auth");
+            } else if status.is_success() && decoded.is_err() {
+                crate::error::report_internal("mail_delivery", "invalid_response");
+            }
+            let payload = decoded.unwrap_or_else(|_| json!({}));
 
             if !status.is_success()
                 || payload.get("success").and_then(Value::as_bool) == Some(false)

@@ -55,13 +55,20 @@ Graceful shutdown is Ctrl-C only.
    row and `List-Unsubscribe` headers.
 9. **Tracking**: `track: true` injects a pixel and rewrites links through
    `/v1/t/o/{token}` and `/v1/t/c/{token}?url=…`.
-10. **Delivery**: `mailer::deliver` either logs the message (`log`) or calls the
+10. **Delivery**: `mailer::deliver` either simulates delivery (`log`) or calls the
     Cloudflare Email Sending API.
 11. **Record**: `email_logs` row (`sent`/`failed`, `cf_message_id`, bodies for
     test sends), key counters, `email.sent` webhook, response results.
 
 Partial failure returns `200` with per-recipient errors; total failure returns
 `502`.
+
+The HTTP status alone cannot distinguish a refused message from an internal
+fault. The service reports failures at their source as `ERROR emailflare::error:
+internal failure`, followed by fixed `operation` and `class` labels, source file,
+line and release. The service log excludes mail content and credentials.
+Delivery details stay in the application. Run `cargo test --locked` to check
+the separation with in-memory records and simulated failures.
 
 ### Inbound — `POST /api/inbound`
 

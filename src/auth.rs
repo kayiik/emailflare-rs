@@ -43,13 +43,25 @@ pub const DUMMY_PASSWORD_HASH: &str =
 pub async fn hash_password_async(password: String) -> AppResult<String> {
     tokio::task::spawn_blocking(move || hash_password(&password))
         .await
-        .map_err(|e| AppError::internal(format!("password hashing failed: {e}")))
+        .map_err(|e| {
+            AppError::internal(
+                "password_hash",
+                "task_failure",
+                format!("password hashing failed: {e}"),
+            )
+        })
 }
 
 pub async fn verify_password_async(password: String, stored: String) -> AppResult<bool> {
     tokio::task::spawn_blocking(move || verify_password(&password, &stored))
         .await
-        .map_err(|e| AppError::internal(format!("password verification failed: {e}")))
+        .map_err(|e| {
+            AppError::internal(
+                "password_verify",
+                "task_failure",
+                format!("password verification failed: {e}"),
+            )
+        })
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {

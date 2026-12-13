@@ -2,6 +2,8 @@ mod audit;
 mod auth;
 mod config;
 mod db;
+#[cfg(test)]
+mod diagnostics_tests;
 mod error;
 mod inbound;
 mod mailer;
@@ -22,11 +24,13 @@ use std::time::Duration;
 use serde_json::Value;
 use state::SharedState;
 
+use crate::error::report_internal;
 use crate::send::deliver_scheduled;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
+        .with_ansi(false)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "emailflare=info,tower_http=info".into()),
@@ -44,14 +48,14 @@ async fn main() -> anyhow::Result<()> {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         loop {
             ticker.tick().await;
-            if let Err(err) = run_due_sends(&scheduler_state).await {
-                tracing::warn!(error = %err, "scheduled send tick failed");
+            if run_due_sends(&scheduler_state).await.is_err() {
+                report_internal("scheduled_send_tick", "database");
             }
-            if let Err(err) = run_due_sequence_steps(&scheduler_state).await {
-                tracing::warn!(error = %err, "sequence tick failed");
+            if run_due_sequence_steps(&scheduler_state).await.is_err() {
+                report_internal("sequence_tick", "database");
             }
-            if let Err(err) = prune_compose_idempotency(&scheduler_state).await {
-                tracing::warn!(error = %err, "idempotency prune failed");
+            if prune_compose_idempotency(&scheduler_state).await.is_err() {
+                report_internal("idempotency_prune", "database");
             }
         }
     });
@@ -78,7 +82,7 @@ async fn shutdown_signal() {
 /// Drops compose idempotency rows: stale in-flight reservations after 10
 /// minutes (a crashed request must not block its key forever) and finished
 /// replies after 7 days.
-async fn prune_compose_idempotency(state: &SharedState) -> anyhow::Result<()> {
+async fn prune_compose_idempotency(state: &SharedState) -> sqlx::Result<()> {
     let now = chrono::Utc::now();
     let inflight =
         (now - chrono::Duration::minutes(10)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -95,7 +99,7 @@ async fn prune_compose_idempotency(state: &SharedState) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn run_due_sends(state: &SharedState) -> anyhow::Result<()> {
+async fn run_due_sends(state: &SharedState) -> sqlx::Result<()> {
     let due = sqlx::query_as::<_, (String,)>(
         "SELECT id FROM scheduled_sends WHERE status = 'pending' AND send_at <= ? ORDER BY send_at ASC LIMIT 20",
     )
@@ -104,14 +108,33 @@ async fn run_due_sends(state: &SharedState) -> anyhow::Result<()> {
     .await?;
 
     for (id,) in due {
-        if let Err(err) = deliver_scheduled(state, &id).await {
-            tracing::warn!(error = %err, id, "scheduled send failed");
+        if deliver_scheduled(state, &id)
+            .await
+            .is_err_and(|err| err.status.is_client_error())
+        {
+            tracing::debug!("scheduled send declined");
         }
     }
     Ok(())
 }
 
-async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
+// Preserve the existing fallbacks and step advancement. A missing record is
+// different from a record the service wrote but cannot decode.
+#[track_caller]
+fn decode_stored<T: serde::de::DeserializeOwned + Default>(
+    raw: &str,
+    operation: &'static str,
+) -> T {
+    match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(_) => {
+            report_internal(operation, "invalid_stored_json");
+            T::default()
+        }
+    }
+}
+
+async fn run_due_sequence_steps(state: &SharedState) -> sqlx::Result<()> {
     let enrollments = sqlx::query_as::<_, (String, String, String, String, String, i64)>(
         "SELECT id, sequence_id, person_id, from_address, variables, current_step
          FROM sequence_enrollments WHERE status = 'active' AND next_at IS NOT NULL AND next_at <= ?
@@ -129,7 +152,7 @@ async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
                 .bind(&sequence_id)
                 .fetch_optional(&state.db)
                 .await?
-                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .map(|raw| decode_stored(&raw, "sequence_steps"))
                 .unwrap_or_default();
 
         if (current_step as usize) >= steps.len() {
@@ -142,7 +165,7 @@ async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
 
         let step = &steps[current_step as usize];
         let vars: serde_json::Map<String, Value> =
-            serde_json::from_str(&variables_json).unwrap_or_default();
+            decode_stored(&variables_json, "sequence_variables");
 
         // A step may name a template instead of carrying its own body.
         let mut template_subject: Option<String> = None;
@@ -232,9 +255,10 @@ async fn run_due_sequence_steps(state: &SharedState) -> anyhow::Result<()> {
                     .execute(&state.db)
                     .await?;
                 }
-                Err(err) => {
-                    tracing::warn!(error = %err, enrollment = %enrollment_id, "sequence step failed");
+                Err(err) if err.status.is_client_error() => {
+                    tracing::debug!("sequence delivery declined");
                 }
+                Err(_) => {} // An internal error was reported once by the driver.
             }
         }
 

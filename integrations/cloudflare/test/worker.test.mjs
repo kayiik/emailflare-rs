@@ -71,13 +71,15 @@ test("omits the score header when Cloudflare did not score the message", async (
   }
 });
 
-test("rejects at the threshold and never calls the app", async () => {
+test("rejects at the threshold and never calls the app", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
   const io = captureFetch();
   try {
     const message = fakeMessage({ score: 5 });
     await worker.email(message, ENV);
     assert.equal(io.calls.length, 0);
     assert.equal(message.rejected, "Spam detected");
+    assert.equal(log.mock.callCount(), 0);
   } finally {
     io.restore();
   }
@@ -107,13 +109,15 @@ test("a threshold of 0 disables the spam gate", async () => {
   }
 });
 
-test("rejects oversized messages without reading them", async () => {
+test("rejects oversized messages without reading them", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
   const io = captureFetch();
   try {
     const message = fakeMessage({ rawSize: 25 * 1024 * 1024 + 1 });
     await worker.email(message, ENV);
     assert.equal(io.calls.length, 0);
     assert.equal(message.rejected, "Message exceeds 25 MiB");
+    assert.equal(log.mock.callCount(), 0);
   } finally {
     io.restore();
   }
@@ -130,23 +134,72 @@ test("bounces on a 4xx instead of retrying forever", async () => {
   }
 });
 
-test("throws on a 5xx so the sender retries", async () => {
+test("throws on a 5xx so the sender retries", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
   const io = captureFetch(503);
   try {
     await assert.rejects(() => worker.email(fakeMessage(), ENV), /inbound failed: 503/);
+    assert.deepEqual(log.mock.calls.map(c => c.arguments), [
+      ["internal failure operation=inbound_mail class=upstream_failure"],
+    ]);
   } finally {
     io.restore();
   }
 });
 
-test("rejects when the relay is not configured", async () => {
+test("rejects when the relay is not configured", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
   const io = captureFetch();
   try {
     const message = fakeMessage();
     await worker.email(message, {});
     assert.equal(io.calls.length, 0);
     assert.equal(message.rejected, "EmailFlare inbound is not configured");
+    assert.deepEqual(log.mock.calls.map(c => c.arguments), [
+      ["internal failure operation=inbound_mail class=missing_binding"],
+    ]);
   } finally {
     io.restore();
   }
+});
+
+test("only the app's confirmed authentication mismatch reports a 4xx", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const responses = [
+    new Response("sentinel", { status: 401 }),
+    Response.json({ error: "Unknown inbox" }, { status: 404 }),
+    Response.json({ error: "Other rejection" }, { status: 401 }),
+    Response.json({ error: "Invalid inbound secret" }, { status: 401 }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  for (const status of [401, 404, 401, 401]) {
+    const message = fakeMessage();
+    await worker.email(message, ENV);
+    assert.equal(message.rejected, `EmailFlare rejected the message (${status})`);
+    assert.equal(log.mock.callCount(), responses.length === 0 ? 1 : 0);
+  }
+  assert.deepEqual(log.mock.calls[0].arguments, [
+    "internal failure operation=inbound_mail class=auth_mismatch",
+  ]);
+});
+
+test("transport errors and message read errors retry without revealing details", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("https://sentinel.invalid?token=sentinel");
+  });
+  const message = fakeMessage({ raw: "sentinel" });
+  await assert.rejects(() => worker.email(message, ENV), {
+    message: "EmailFlare inbound transport failed",
+  });
+  assert.equal(message.rejected, null);
+  await assert.rejects(() => worker.email(message, ENV), {
+    message: "EmailFlare inbound body unavailable",
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(message.rejected, null);
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [
+    ["internal failure operation=inbound_mail class=transport"],
+    ["internal failure operation=inbound_mail class=read_message"],
+  ]);
 });

@@ -528,18 +528,18 @@ async fn forgot_password(
         .execute(&state.db)
         .await?;
 
-        let link = format!("{}/reset-password?token={}", state.cfg.public_url, token);
         let domain: Option<String> = sqlx::query_scalar(
             "SELECT name FROM domains WHERE verified = 1 ORDER BY created_at ASC LIMIT 1",
         )
         .fetch_optional(&state.db)
         .await?;
 
-        let delivered = if let Some(domain) = domain {
+        if let Some(domain) = domain {
+            let link = format!("{}/reset-password?token={}", state.cfg.public_url, token);
             let msg = crate::mailer::OutboundMessage {
                 from_address: format!("noreply@{}", domain),
                 from_name: Some("EmailFlare".into()),
-                to: user_email.clone(),
+                to: user_email,
                 subject: "Reset your EmailFlare password".into(),
                 html: Some(format!(
                     "<p>Reset your EmailFlare password.</p><p><a href=\"{}\">Choose a new password</a></p><p>This link expires in 15 minutes.</p>",
@@ -550,15 +550,16 @@ async fn forgot_password(
                 headers: Vec::new(),
                 attachments: Vec::new(),
             };
-            crate::mailer::deliver(&state, &msg).await.is_ok()
+            // Keep the public response identical for unknown users and delivery
+            // failures. The driver reports internal failures without mail data.
+            if crate::mailer::deliver(&state, &msg)
+                .await
+                .is_err_and(|err| err.status.is_client_error())
+            {
+                tracing::info!("password reset delivery declined");
+            }
         } else {
-            false
-        };
-
-        if !delivered {
-            tracing::info!(email = %user_email, "password reset link (mail driver did not deliver): {}", link);
-        } else if matches!(state.cfg.mail_driver, crate::config::MailDriver::Log) {
-            tracing::info!(email = %user_email, "password reset link (log driver): {}", link);
+            tracing::info!("password reset skipped without a verified sender");
         }
     }
 
