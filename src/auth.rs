@@ -176,6 +176,33 @@ pub struct CurrentUser {
 }
 
 impl CurrentUser {
+    /// Personal notifications and remote MCP require live, account-scoped credentials.
+    pub async fn require_mailbox_key(&self, state: &SharedState) -> AppResult<()> {
+        let AuthSource::ApiKey(ref key) = self.source else {
+            return Err(AppError::unauthorized("Use a mailbox-bound Bearer token"));
+        };
+        self.require_access("inbox")?;
+        // Fail closed if the key covers only part of a multi-mailbox account.
+        let permitted: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM api_keys k WHERE k.id=? AND k.active=1 AND k.key_type='live'
+             AND (k.scope='global' OR NOT EXISTS (
+              SELECT 1 FROM inbox_members m JOIN inboxes i ON i.id=m.inbox_id
+              WHERE m.user_id=k.user_id AND NOT EXISTS (
+               SELECT 1 FROM api_key_domains kd JOIN domains d ON d.id=kd.domain_id
+               WHERE kd.api_key_id=k.id AND d.name=substr(i.email,instr(i.email,'@')+1)))))",
+        )
+        .bind(key)
+        .fetch_one(&state.db)
+        .await?;
+        if self.is_admin() || permitted == 0 {
+            return Err(AppError::forbidden(
+                "Use a live member key covering the account's mailboxes",
+            ));
+        }
+
+        Ok(())
+    }
+
     pub fn is_admin(&self) -> bool {
         self.user_type == "admin"
     }

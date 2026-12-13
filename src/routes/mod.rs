@@ -3,6 +3,7 @@ pub mod inbox;
 pub mod keys;
 pub mod logs;
 pub mod misc;
+pub mod notifications;
 pub mod public;
 pub mod send;
 pub mod setup;
@@ -14,7 +15,7 @@ use std::collections::HashMap;
 
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tower_http::cors::{Any, CorsLayer};
@@ -53,6 +54,8 @@ pub fn router(state: SharedState) -> Router {
         .nest("/api/auth", setup::auth_routes())
         .nest("/v1", public::routes().fallback(api_not_found))
         .nest("/api", protected_routes().fallback(api_not_found))
+        .route("/docs", get(api_docs))
+        .route("/mcp", post(inbox::mcp::handle))
         .fallback(serve_ui)
         .layer(
             TraceLayer::new_for_http()
@@ -75,6 +78,18 @@ pub fn router(state: SharedState) -> Router {
                 .allow_headers(Any),
         )
         .with_state(state)
+}
+
+// Serve the bundled reference to signed-in accounts, including mailbox-only users.
+async fn api_docs(_user: crate::auth::CurrentUser) -> Response {
+    match EmbeddedUi::get("docs/index.html") {
+        Some(file) => html_response(file.data.into_owned()),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Build the dashboard to include the API reference",
+        )
+            .into_response(),
+    }
 }
 
 fn content_type_for(path: &str) -> &'static str {
@@ -126,6 +141,13 @@ async fn serve_ui(uri: Uri) -> Response {
     let Some(rel) = safe_relative(raw) else {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };
+    // The generated HTML is also a portable static site. Keep this copy behind /docs.
+    if rel
+        .replace('\\', "/")
+        .eq_ignore_ascii_case("docs/index.html")
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let is_asset = raw.contains('.');
 
     if let Ok(dir) = std::env::var("STATIC_DIR") {
@@ -180,6 +202,7 @@ fn protected_routes() -> Router<SharedState> {
         .nest("/suppressions", suppressions::suppression_routes())
         .nest("/lists", suppressions::list_routes())
         .merge(inbox::routes())
+        .merge(notifications::routes())
         .merge(misc::routes())
         .merge(public::inbound_routes())
 }

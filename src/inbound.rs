@@ -208,16 +208,15 @@ pub async fn handle_raw(
     let thread_token = parse_thread_token(&to_email_raw);
     let base_address = strip_thread_token(&to_email_raw);
 
-    let inbox_row = sqlx::query_as::<_, (String,)>(
-        // (email,)
-        "SELECT email FROM inboxes WHERE email = ? LIMIT 1",
+    let inbox_row = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, email FROM inboxes WHERE email = ? LIMIT 1",
     )
     .bind(&base_address)
     .fetch_optional(&state.db)
     .await?;
     // Reject unknown recipients instead of storing mail nobody can see. This is
     // also what lets a relay bounce at SMTP time (4xx -> permanent failure).
-    let Some((inbox_address,)) = inbox_row else {
+    let Some((inbox_id, inbox_address)) = inbox_row else {
         return Err(AppError::not_found("recipient has no matching inbox"));
     };
 
@@ -266,12 +265,13 @@ pub async fn handle_raw(
     let dkim = auth_verdict(&message, "dkim");
     let dmarc = auth_verdict(&message, "dmarc");
 
-    sqlx::query(
+    let mut tx = state.db.begin().await?;
+    let inserted = sqlx::query(
         r#"INSERT INTO inbox_emails
        (id, person_id, thread_id, inbox_address, subject, body_html, body_text, body_r2_key,
         message_id, in_reply_to, "references", spf, dkim, dmarc, spam_score, is_read, received_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-     ON CONFLICT (message_id) DO NOTHING"#,
+     ON CONFLICT (inbox_address, message_id) DO NOTHING"#,
     )
     .bind(&email_id)
     .bind(&person_id)
@@ -289,8 +289,28 @@ pub async fn handle_raw(
     .bind(&dmarc)
     .bind(spam_score)
     .bind(&now)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+
+    if inserted.rows_affected() == 0 {
+        // A relay retry must not create attachments, unread events or another wake.
+        let (id, thread) = sqlx::query_as::<_, (String, String)>(
+            "SELECT id, thread_id FROM inbox_emails WHERE inbox_address=? AND message_id=?",
+        )
+        .bind(&inbox_address)
+        .bind(&message_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        if let Some(key) = body_r2_key {
+            let _ = std::fs::remove_file(format!("{}/{}", state.cfg.data_dir, key));
+        }
+        return Ok(InboundOutcome {
+            kind: "received",
+            email_id: Some(id),
+            thread_id: Some(thread),
+        });
+    }
 
     // Classification only. Authentication failure is a label, never a block:
     // forwarding and mailing lists fail SPF/DKIM legitimately.
@@ -302,7 +322,7 @@ pub async fn handle_raw(
         .bind(new_id())
         .bind(&thread_id)
         .bind(&now)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     }
 
@@ -312,13 +332,13 @@ pub async fn handle_raw(
     )
     .bind(&thread_id)
     .bind(&now)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
 
     sqlx::query("UPDATE thread_state SET is_archived = 0, updated_at = ? WHERE thread_id = ? AND is_archived = 1")
         .bind(&now)
         .bind(&thread_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
 
     for part in message.attachments() {
@@ -372,9 +392,31 @@ pub async fn handle_raw(
         .bind(&key)
         .bind(contents.len() as i64)
         .bind(&now)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     }
+
+    // Only the authenticated relay may assert a DMARC result. Multiple From
+    // fields or addresses cannot identify one allowed author.
+    let verified = state.cfg.authenticated_inbound()
+        && dmarc.as_deref() == Some("pass")
+        && message
+            .headers()
+            .iter()
+            .filter(|h| h.name == HeaderName::From)
+            .count()
+            == 1
+        && matches!(message.from(), Some(Address::List(list)) if list.len()==1);
+    crate::notifications::enqueue(
+        &mut tx,
+        &inbox_id,
+        &email_id,
+        &thread_id,
+        verified.then_some(from_email.as_str()),
+        &now,
+    )
+    .await?;
+    tx.commit().await?;
 
     let members = sqlx::query_as::<_, (String,)>(
         "SELECT user_id FROM inbox_members WHERE inbox_id = (SELECT id FROM inboxes WHERE email = ? LIMIT 1)",

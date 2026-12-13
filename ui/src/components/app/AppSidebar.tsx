@@ -327,7 +327,7 @@ export default function AppSidebar(props: AppSidebarProps) {
 						<SidebarMenuButton
 							size="sm"
 							tooltip="API docs"
-							render={<a href="https://emailflare.dev/docs" target="_blank" rel="noopener noreferrer" />}
+							render={<a href="/docs" target="_blank" rel="noopener noreferrer" />}
 						>
 							<BookOpen />
 							<span>API docs</span>
@@ -339,7 +339,7 @@ export default function AppSidebar(props: AppSidebarProps) {
 							tooltip="GitHub"
 							render={
 								<a
-									href="https://github.com/0xdps/emailflare"
+									href="https://github.com/kayiik/emailflare-rs"
 									target="_blank"
 									rel="noopener noreferrer"
 								/>

@@ -9,6 +9,7 @@ WORKDIR /build/ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci
 COPY ui/ ./
+COPY docs/API.md /build/docs/API.md
 RUN npm run build
 
 FROM rust:1-bookworm AS build

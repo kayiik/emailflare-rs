@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<title>API reference · EmailFlare RS</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--ink:#231f1b;--muted:#685f57;--line:#e6e2dd;--panel:#f8f7f5;--accent:#b73d09;--warm:#fff2e8}
+@media(prefers-color-scheme:dark){:root{--paper:#181715;--ink:#f5f3f0;--muted:#bdb8b1;--line:#3b3833;--panel:#23211e;--accent:#ff9e70;--warm:#3b281e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 system-ui,sans-serif}
+header{border-bottom:1px solid var(--line)}
+.bar,main{max-width:1160px;margin:auto;padding:0 28px}
+.bar,.brand,.links{display:flex;align-items:center;gap:14px}
+.bar{height:68px;justify-content:space-between}
+.brand{font-size:18px;letter-spacing:-.04em;gap:9px;color:var(--ink);font-weight:700}
+a{color:var(--accent);text-underline-offset:3px}
+.bar a,h2 a,nav a,.links a{text-decoration:none}
+.bar a:hover,h2 a:hover,nav a:hover,.links a:hover{text-decoration:underline}
+.bar>a:last-of-type{font-weight:550;font-size:14px}
+main{display:grid;grid-template-columns:216px minmax(0,1fr);gap:56px}
+nav{position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:36px 0}
+nav a{display:block;color:var(--muted);font-size:14px;padding:4px 0}
+nav a:hover,h2 a:hover{color:var(--accent)}
+.overline{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);margin:0 0 12px}
+article{padding:36px 0 80px;min-width:0;overflow-wrap:anywhere}
+h1,h2,h3{line-height:1.2;letter-spacing:-.035em}
+h1{font-size:clamp(32px,5vw,48px);margin:0 0 12px}
+h2{font-size:27px;margin:44px 0 18px;padding-top:30px;border-top:1px solid var(--line);scroll-margin-top:8px}
+h2 a{color:inherit}
+h3{font-size:20px;margin-top:32px}
+.credit,footer{color:var(--muted);font-size:14px}
+.links{flex-wrap:wrap;gap:8px;margin:22px 0 28px}
+.links a{font-weight:600;background:var(--warm);padding:6px 12px;border-radius:8px;font-size:14px}
+code{font: .9em/1.6 ui-monospace,Consolas,monospace;background:var(--panel);border:1px solid var(--line);padding:1px 4px;border-radius:4px}
+pre{overflow-x:auto;background:#212120;color:#faf6ef;border-radius:10px;padding:16px 20px}
+pre code{padding:0;border:0;background:none}
+table{display:block;overflow-x:auto;border-collapse:collapse;text-align:left;margin:20px 0}
+td,th{border:1px solid var(--line);font-size:14px;padding:9px 12px;vertical-align:top}
+th{background:var(--panel)}
+td:first-child{font-weight:550}
+footer{margin-top:36px;padding-top:20px;border-top:1px solid var(--line)}
+@media(max-width:760px){.bar,main{padding:0 18px}main{display:block}nav{position:static;display:flex;gap:18px;padding:12px 0;border-bottom:1px solid var(--line);white-space:nowrap}nav p{display:none}article{padding-top:24px}.bar{height:58px}}
+</style>
+</head>
+<body>
+<header id="top"><div class="bar">
+<a class="brand" href="#top"><svg width="31" height="31" viewBox="0 0 32 32" aria-hidden="true"><rect fill="#ea580c" width="32" height="32" rx="9"/><path d="M6 10h20v13H6z M6 10l10 7 10-7" fill="none" stroke="white" stroke-width="1.9" stroke-linejoin="round"/></svg>EmailFlare RS</a>
+<a href="{{repo}}">GitHub</a>
+</div></header>
+<main>
+<nav aria-label="On this page"><p class="overline">On this page</p>{{contents}}</nav>
+<article>
+<p class="overline">Developer docs</p>
+<h1>API reference</h1>
+<p class="credit">EmailFlare RS is a Rust rebuild of <a href="https://github.com/0xdps/emailflare">EmailFlare</a> by Devendra Pratap Singh (0xdps).</p>
+<div class="links"><a href="#endpoint-index">Endpoints</a><a href="#sending">Sending</a><a href="#inbox">Inbox</a><a href="#inbox-notifications">Notifications</a><a href="#remote-mcp">Remote MCP</a></div>
+{{article}}
+<footer><a href="#top">Back to top</a> · <a href="{{repo}}/blob/main/LICENSE">Elastic License 2.0</a></footer>
+</article>
+</main>
+</body>
+</html>

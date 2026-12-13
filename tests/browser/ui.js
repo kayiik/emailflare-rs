@@ -16,6 +16,7 @@ const PASSWORD = process.env.E2E_ADMIN_PASSWORD || "password123";
 const routes = [
   "/inbox",
   "/inbox/people",
+  "/inbox/notifications",
   "/inbox/sequences",
   "/inbox/settings",
   "/developer/overview",
@@ -80,6 +81,15 @@ const check = (name, ok, detail) => {
   }
   check("app shell rendered", (await page.$("nav, header, aside")) !== null);
   await shot("1-home");
+  await page.goto(BASE + "/inbox", { waitUntil: "networkidle0" });
+  check("repository opens this Rust project", !!await page.$('a[href="https://github.com/kayiik/emailflare-rs"]'));
+  check("sidebar points to the local API reference", !!await page.$('a[href="/docs"]'));
+  await page.goto(BASE + "/docs", { waitUntil: "networkidle0" });
+  check("reference covers notification and MCP routes", await page.evaluate(() =>
+    !!document.querySelector("#inbox-notifications") && !!document.querySelector("#remote-mcp") &&
+    document.body.innerText.includes("/api/inbox/inboxes/{id}/notifications")));
+  check("reference credits the original EmailFlare", !!await page.$('a[href="https://github.com/0xdps/emailflare"]'));
+  await shot("1-reference");
 
   // 2. Every route renders without a page error.
   for (const route of routes) {
@@ -249,8 +259,8 @@ const check = (name, ok, detail) => {
     );
     button?.click();
   });
-  await page.waitForSelector('input[placeholder*="partner.com"]', { timeout: 10000 });
-  await page.type('input[placeholder*="partner.com"]', "partner@partner.test");
+  await page.waitForSelector("#trusted-sender", { timeout: 10000 });
+  await page.type("#trusted-sender", "partner@partner.test");
   await page.evaluate(() => {
     const button = [...document.querySelectorAll("button")].find((b) =>
       (b.textContent || "").includes("Add trusted sender"),
@@ -269,6 +279,45 @@ const check = (name, ok, detail) => {
     timeout: 10000,
   });
   check("trusted sender removed through the UI", true);
+
+  // 10. Keep the personal allowlist inside its own searchable sheet.
+  pageErrors = [];
+  await page.goto(BASE + "/inbox/notifications", { waitUntil: "networkidle0" });
+  const clickName = (name) => page.evaluate((label) => {
+    const button = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+    if (!button) throw new Error("Missing button " + label);
+    button.click();
+  }, name);
+  await page.waitForSelector("#notify-mode");
+  await clickName("Configure");
+  await page.waitForSelector("#hook-url");
+  await page.type("#hook-url", "https://hooks.invalid/private-test-path");
+  await page.type("#hook-secret", "whsec_" + Buffer.alloc(32, 7).toString("base64"));
+  await clickName("Save webhook");
+  await page.waitForFunction(() => document.body.innerText.includes("https://hooks.invalid") && !document.querySelector("#hook-url"));
+  check("webhook path is hidden", !await page.evaluate(() => document.body.innerText.includes("private-test-path")));
+  await clickName("Manage");
+  await page.waitForSelector('[aria-label="Sender address"]');
+  await page.type('[aria-label="Sender address"]', "owner@example.org");
+  await clickName("Add");
+  const remove = 'button[aria-label="Remove owner@example.org"]';
+  await page.waitForSelector(remove);
+  await shot("6-senders");
+  await page.type('[aria-label="Search allowed senders"]', "absent");
+  await page.waitForSelector(remove, { hidden: true });
+  await page.keyboard.press("Escape");
+  await page.waitForSelector('[aria-label="Sender address"]', { hidden: true, timeout: 3000 }).catch(async () => {
+    await page.keyboard.press("Escape");
+  });
+  await page.waitForSelector('[aria-label="Sender address"]', { hidden: true });
+  check("address hidden outside the sheet", !await page.evaluate(() => document.body.innerText.includes("owner@example.org")));
+  await page.waitForSelector('[data-slot="sheet-overlay"]', { hidden: true });
+  await shot("6-notifications");
+  await clickName("Manage");
+  await page.waitForSelector(remove);
+  await page.click(remove);
+  await page.waitForFunction(() => document.body.innerText.includes("Your allowlist is empty."));
+  check("notification sender added, filtered and removed", pageErrors.length === 0, pageErrors.join(" | "));
 
   await browser.close();
   console.log(failures.length === 0 ? "\nUI smoke: all checks passed" : `\nUI smoke: ${failures.length} failed`);

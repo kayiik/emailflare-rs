@@ -1,11 +1,13 @@
 # EmailFlare — Rust rebuild
 
-A from-scratch Rust implementation of [EmailFlare](https://github.com/0xdps/emailflare):
-the transactional sending API **and** the shared team inbox, in one binary.
+EmailFlare RS combines a transactional email API and a team inbox in one Rust
+binary. It reimplements the server and builds on the React dashboard from
+[EmailFlare](https://github.com/0xdps/emailflare) by Devendra Pratap Singh
+(0xdps). See the [Elastic License 2.0](LICENSE).
 
 - **axum** HTTP server, **SQLite** storage (via sqlx), **tokio** runtime
 - No Node.js at runtime — the React dashboard is built once and embedded in the binary
-- Same database schema and the same REST contract as the upstream TypeScript app
+- Extends the upstream REST API and SQLite schema with mailbox tools and notifications
 - Single static binary, single process, single file database
 - The upstream React dashboard (Vite build) served from `/` by the Rust process
 
@@ -13,6 +15,14 @@ the transactional sending API **and** the shared team inbox, in one binary.
 cargo run
 # → http://127.0.0.1:8788
 ```
+
+## API reference
+
+Open **API docs** in the sidebar or visit `/docs` while signed in. The
+dashboard build renders [docs/API.md](docs/API.md) into a self-contained
+`ui/dist/docs/index.html`. For a standalone site such as GitHub Pages, run
+`npm ci && npm run build:docs` in `ui/` and use just `ui/dist/docs/` as the
+site root. The page uses no live mailbox data. The build does not publish it.
 
 ## Install
 
@@ -60,6 +70,10 @@ shows a placeholder until the bundle is built.
 - **Operations** — domains, API keys with domain scoping, delivery logs, stats,
   suppression lists, webhooks with HMAC signatures, audit log, team invites,
   TOTP two-factor auth, and live WebSocket notifications.
+- **Inbox notifications** — personal signed webhooks for all mail or selected
+  senders, with durable delivery, retries and history. See [the contract](docs/API.md#inbox-notifications).
+- **Remote MCP** — connect a Streamable HTTP client to the [Rust endpoint](docs/API.md#remote-mcp)
+  with a live member key and use the 19 named tools for that account's mailboxes.
 - **Agent-ready** — a user-bound API key plus a small typed client
   ([`agent/`](agent/README.md)) lets an agent read, reply, label, and poll a
   mailbox. Trust labels describe the sender; they never enforce a policy. A
@@ -121,6 +135,7 @@ All settings are environment variables (a `.env` file is loaded when present).
 | `CF_API_TOKEN` | — | Cloudflare API token (Email Sending + zone read) |
 | `CF_ACCOUNT_ID` | — | Cloudflare account id |
 | `CF_DAILY_LIMIT` | `1000` | Displayed/reporting limit in stats |
+| `TRUST_INBOUND_AUTH_RESULTS` | `0` | Set to `1` for selected-sender alerts only when the authenticated relay supplies trusted MX verdicts |
 | `INBOUND_SECRET` | — | If set, `POST /api/inbound` requires `X-EmailFlare-Secret` |
 | `AUTO_VERIFY_DOMAINS` | `false` | Treat domains as verified without DNS (local only) |
 | `STATIC_DIR` | — | Serve dashboard assets from this directory instead of the embedded bundle |
@@ -140,8 +155,7 @@ machines. Change `BIND` and `PUBLIC_URL` together.
   fixtures for driving a mailbox from an agent
 - [Setting up an agent](docs/AGENT-SETUP.md) — the three dashboard steps, what
   the agent can reach, and how to rotate or revoke its key
-- [MCP server](mcp/README.md) — the same client behind two tools, `search` and
-  `execute`, for MCP clients that support Code Mode
+- [MCP connections](mcp/README.md) — embedded Rust endpoint or local Node.js client
 - [Testing](docs/TESTING.md) — what is covered and how to run the suites
 - [Releasing](docs/RELEASING.md) — tag-driven binaries and container images
 - [Cloudflare setup](docs/CLOUDFLARE.md) — real delivery, inbound routing,
@@ -164,6 +178,9 @@ cd tests/browser && npm install && E2E_BASE=http://127.0.0.1:8788 node ui.js
 
 # Agent client against the same running server
 BASE_URL=http://127.0.0.1:8788 node --experimental-strip-types tests/agent-client.mjs
+
+# Personal webhooks and remote MCP, isolated local server
+python3 tests/inbox-notifications.py
 
 # Code Mode MCP server (spawns mcp/server.mjs over stdio)
 BASE_URL=http://127.0.0.1:8788 node tests/mcp-server.mjs

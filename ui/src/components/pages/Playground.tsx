@@ -362,19 +362,19 @@ export default function PlaygroundPage() {
 
 	const curlSnippet = useMemo(
 		() =>
-			`curl -X POST https://your-emailflare.com/v1/send \\\n  -H "Authorization: Bearer ${authPlaceholder}" \\\n  -H "Content-Type: application/json" \\\n  -d '${codePayload}'`,
+			`curl -X POST ${window.location.origin}/v1/send \\\n  -H "Authorization: Bearer ${authPlaceholder}" \\\n  -H "Content-Type: application/json" \\\n  -d '${codePayload}'`,
 		[authPlaceholder, codePayload],
 	);
 
 	const tsSnippet = useMemo(
 		() =>
-			`import fetch from "node-fetch"; // or browser native fetch\n\nconst payload = ${codePayload};\n\nconst response = await fetch("https://your-emailflare.com/v1/send", {\n  method: "POST",\n  headers: {\n    "Authorization": "Bearer ${authPlaceholder}",\n    "Content-Type": "application/json",\n  },\n  body: JSON.stringify(payload),\n});\n\nconst data = await response.json();\nconsole.log(data);`,
+			`import fetch from "node-fetch"; // or browser native fetch\n\nconst payload = ${codePayload};\n\nconst response = await fetch("${window.location.origin}/v1/send", {\n  method: "POST",\n  headers: {\n    "Authorization": "Bearer ${authPlaceholder}",\n    "Content-Type": "application/json",\n  },\n  body: JSON.stringify(payload),\n});\n\nconst data = await response.json();\nconsole.log(data);`,
 		[authPlaceholder, codePayload],
 	);
 
 	const pythonSnippet = useMemo(
 		() =>
-			`import requests\n\nurl = "https://your-emailflare.com/v1/send"\nheaders = {\n    "Authorization": "Bearer ${authPlaceholder}",\n    "Content-Type": "application/json"\n}\npayload = ${codePayload}\n\nresponse = requests.post(url, json=payload, headers=headers)\nprint(response.json())`,
+			`import requests\n\nurl = "${window.location.origin}/v1/send"\nheaders = {\n    "Authorization": "Bearer ${authPlaceholder}",\n    "Content-Type": "application/json"\n}\npayload = ${codePayload}\n\nresponse = requests.post(url, json=payload, headers=headers)\nprint(response.json())`,
 		[authPlaceholder, codePayload],
 	);
 

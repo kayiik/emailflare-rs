@@ -1,4 +1,21 @@
-# Code Mode MCP server
+# EmailFlare MCP
+
+## Remote Rust server
+
+The EmailFlare binary serves Streamable HTTP at `/mcp`. Use the external
+origin specified in `PUBLIC_URL`. Set `Authorization: Bearer <key>` in the
+client's protected header settings. Use a separate live member key for each
+account. Limit each connection to the corresponding agent on a multi-agent
+host. No local process is required.
+
+The remote server exposes the [mailbox tools](../docs/API.md#remote-mcp)
+through the same authorization checks as REST. It never evaluates code.
+The server is stateless, so a revoked key loses access on its next request.
+Use `get_notifications` with `{"inboxId":"…"}` and `configure_notifications`
+with `{"inboxId":"…","changes":{"addSender":"owner@example.org"}}`.
+Prefer the dashboard or a protected API call for entering webhook secrets.
+
+## Local Code Mode server
 
 Two tools, not fifty. `search` tells an agent the shape of the client API;
 `execute` runs JavaScript against it. That is the whole surface.

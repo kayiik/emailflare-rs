@@ -5,7 +5,8 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite",
-		"build": "tsc --noEmit && vite build",
+		"build": "tsc --noEmit && vite build && npm run build:docs",
+		"build:docs": "node scripts/build-docs.mjs",
 		"typecheck": "tsc --noEmit",
 		"preview": "vite preview"
 	},
@@ -38,6 +39,7 @@
 		"@types/react": "^19.1.2",
 		"@types/react-dom": "^19.1.2",
 		"@vitejs/plugin-react": "^6.0.0",
+		"marked": "^18.4.1",
 		"shadcn": "^4.3.1",
 		"tailwindcss": "^4.2.2",
 		"typescript": "^5.8.3",

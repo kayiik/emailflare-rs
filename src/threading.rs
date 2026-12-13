@@ -88,8 +88,10 @@ pub async fn resolve_thread_id(
         let clean = clean_message_id(&candidate);
         let bracketed = format!("<{}>", clean);
         let found: Option<String> = sqlx::query_scalar(
-            "SELECT thread_id FROM inbox_emails WHERE message_id = ? OR message_id = ? LIMIT 1",
+            "SELECT thread_id FROM inbox_emails WHERE inbox_address = ? AND message_id IN (?, ?, ?) LIMIT 1",
         )
+        .bind(inbox_address)
+        .bind(&clean)
         .bind(&candidate)
         .bind(&bracketed)
         .fetch_optional(db)
@@ -98,8 +100,10 @@ pub async fn resolve_thread_id(
             return Ok(thread);
         }
         let found: Option<String> = sqlx::query_scalar(
-            "SELECT thread_id FROM sent_inbox_emails WHERE message_id = ? OR message_id = ? LIMIT 1",
+            "SELECT thread_id FROM sent_inbox_emails WHERE from_address = ? AND message_id IN (?, ?, ?) LIMIT 1",
         )
+        .bind(inbox_address)
+        .bind(&clean)
         .bind(&candidate)
         .bind(&bracketed)
         .fetch_optional(db)
@@ -113,9 +117,10 @@ pub async fn resolve_thread_id(
         let normalized = normalize_subject(subject);
         if !normalized.is_empty() {
             let recent = sqlx::query_as::<_, (String, Option<String>)>(
-                "SELECT thread_id, subject FROM inbox_emails WHERE person_id = ? ORDER BY received_at DESC LIMIT 10",
+                "SELECT thread_id, subject FROM inbox_emails WHERE person_id = ? AND inbox_address = ? ORDER BY received_at DESC LIMIT 10",
             )
             .bind(person_id)
+            .bind(inbox_address)
             .fetch_all(db)
             .await?;
             for (thread_id, row_subject) in recent {
@@ -126,9 +131,10 @@ pub async fn resolve_thread_id(
                 }
             }
             let recent_sent = sqlx::query_as::<_, (String, Option<String>)>(
-                "SELECT thread_id, subject FROM sent_inbox_emails WHERE person_id = ? ORDER BY sent_at DESC LIMIT 10",
+                "SELECT thread_id, subject FROM sent_inbox_emails WHERE person_id = ? AND from_address = ? ORDER BY sent_at DESC LIMIT 10",
             )
             .bind(person_id)
+            .bind(inbox_address)
             .fetch_all(db)
             .await?;
             for (thread_id, row_subject) in recent_sent {
@@ -141,6 +147,5 @@ pub async fn resolve_thread_id(
         }
     }
 
-    let _ = inbox_address;
     Ok(crate::util::new_id())
 }

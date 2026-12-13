@@ -65,6 +65,7 @@ pub(crate) async fn test_state(mail_driver: MailDriver) -> SharedState {
         mail_driver,
         cf_daily_limit: 0,
         inbound_secret: None,
+        trust_inbound_auth_results: false,
         auto_verify_domains: false,
         setup_token: None,
         trust_proxy: false,

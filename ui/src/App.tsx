@@ -18,6 +18,7 @@ import AcceptInvite from "@/components/pages/AcceptInvite";
 import InboxClient from "@/components/modules/inbox/InboxClient";
 import People from "@/components/pages/inbox/People";
 import Sequences from "@/components/pages/inbox/Sequences";
+import InboxNotifications from "@/components/pages/inbox/InboxNotifications";
 import InboxSettings from "@/components/pages/inbox/InboxSettings";
 import Dashboard from "@/components/pages/Dashboard";
 import Logs from "@/components/pages/Logs";
@@ -295,6 +296,7 @@ export default function App() {
 							<Route path="/inbox" element={<Shell><InboxClient /></Shell>} />
 							<Route path="/inbox/people" element={<Shell><People /></Shell>} />
 							<Route path="/inbox/sequences" element={<Shell><Sequences /></Shell>} />
+							<Route path="/inbox/notifications" element={<Shell><InboxNotifications /></Shell>} />
 							<Route path="/inbox/settings" element={<Shell><InboxSettings /></Shell>} />
 
 							<Route path="/developer/overview" element={<Shell><Dashboard /></Shell>} />

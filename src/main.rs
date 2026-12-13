@@ -8,6 +8,7 @@ mod error;
 mod inbound;
 mod mailer;
 mod models;
+mod notifications;
 mod render;
 mod routes;
 mod send;
@@ -29,12 +30,18 @@ use crate::send::deliver_scheduled;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_env_filter(
+    use tracing_subscriber::prelude::*;
+    // The MCP SDK traces complete arguments and results, including mail and
+    // webhook credentials. Even an operator's RUST_LOG=trace must exclude it.
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::filter::filter_fn(|meta| {
+            !meta.target().starts_with("rmcp")
+        }))
+        .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "emailflare=info,tower_http=info".into()),
         )
+        .with(tracing_subscriber::fmt::layer().with_ansi(false))
         .init();
 
     let cfg = config::Config::from_env()?;
@@ -43,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
     let pool = db::init(&cfg).await?;
     let state: SharedState = std::sync::Arc::new(state::AppState::new(pool, cfg.clone()));
 
+    tokio::spawn(notifications::run(state.clone()));
     let scheduler_state = state.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));

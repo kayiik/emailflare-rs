@@ -124,6 +124,54 @@ export const SURFACE = [
     keywords: "label tag junk restore unfile",
   },
   {
+    name: "getNotifications",
+    kind: "method",
+    signature: "getNotifications(inboxId: string)",
+    description: "Get my webhook origin, mode and personal allowed senders.",
+    example: "await mail.getNotifications(inboxId);",
+    keywords: "notifications webhook allowlist delivery",
+  },
+  {
+    name: "configureNotifications",
+    kind: "method",
+    signature: "configureNotifications(inboxId: string, changes: NotificationChanges)",
+    description: "Set mode (off, all or selected), install url and secret together, replace senders or update one exact address with addSender or removeSender.",
+    example: "await mail.configureNotifications(inboxId, { addSender: \"owner@example.com\" });",
+    keywords: "notifications webhook allowlist delivery",
+  },
+  {
+    name: "clearNotifications",
+    kind: "method",
+    signature: "clearNotifications(inboxId: string)",
+    description: "Disconnect my webhook and clear the allowlist and history.",
+    example: "await mail.clearNotifications(inboxId);",
+    keywords: "notifications webhook allowlist delivery",
+  },
+  {
+    name: "testNotifications",
+    kind: "method",
+    signature: "testNotifications(inboxId: string)",
+    description: "Queue a signed email.test event. An unfiltered routine may run.",
+    example: "await mail.testNotifications(inboxId);",
+    keywords: "notifications webhook allowlist delivery",
+  },
+  {
+    name: "notificationHistory",
+    kind: "method",
+    signature: "notificationHistory(inboxId: string)",
+    description: "Read my most recent 50 webhook deliveries.",
+    example: "await mail.notificationHistory(inboxId);",
+    keywords: "notifications webhook allowlist delivery",
+  },
+  {
+    name: "retryNotification",
+    kind: "method",
+    signature: "retryNotification(inboxId: string, deliveryId: string)",
+    description: "Retry a failed delivery with the same event ID.",
+    example: "await mail.retryNotification(inboxId, deliveryId);",
+    keywords: "notifications webhook allowlist delivery",
+  },
+  {
     name: "trustedSenders",
     kind: "method",
     signature: "trustedSenders(inboxId: string): Promise<TrustedSender[]>",
@@ -140,7 +188,7 @@ export const SURFACE = [
     description:
       "Declare a sender as trusted for one inbox. Adding an existing (sender, scope) pair updates it; include_subdomains is off by default. The declaration changes the trust label for this inbox only and grants nothing else.",
     example:
-      'await mail.addTrustedSender(inboxId, { sender: "partner.com", scope: "domain", reason: "Partner" });',
+      'await mail.addTrustedSender(inboxId, { sender: "partner.example", scope: "domain", reason: "Partner" });',
     keywords: "trusted declaration add allowlist domain",
   },
   {

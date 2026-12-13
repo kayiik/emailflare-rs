@@ -158,6 +158,31 @@ export interface ListThreadsParams {
   limit?: number;
 }
 
+export interface NotificationPreferences {
+  mode: "off" | "all" | "selected";
+  origin: string | null;
+  authenticatedInbound: boolean;
+  senders: string[];
+}
+
+export interface NotificationChanges {
+  mode?: NotificationPreferences["mode"];
+  url?: string;
+  secret?: string;
+  senders?: string[];
+  addSender?: string;
+  removeSender?: string;
+}
+
+export interface NotificationDelivery {
+  id: string;
+  emailId: string | null;
+  status: "pending" | "delivered" | "failed" | "cancelled";
+  attempts: number;
+  lastStatus: number | null;
+  createdAt: number;
+}
+
 export interface SendInput {
   from: string;
   to: string;
@@ -362,7 +387,7 @@ export class EmailflareClient {
     const inbound = detail.thread.filter((m) => m.direction === "inbound");
     const last = inbound[inbound.length - 1];
     if (!last) throw new Error(`thread ${threadId} has no inbound message to reply to`);
-    if (!detail.person.email) throw new Error(`thread ${threadId} has no counterparty address`);
+    if (!last.from) throw new Error(`thread ${threadId} has no counterparty address`);
 
     const from = input.from ?? last.inbox_address;
     const subject = /^\s*re\s*:/i.test(last.subject) ? last.subject : `Re: ${last.subject}`;
@@ -370,11 +395,11 @@ export class EmailflareClient {
 
     return this.send({
       from,
-      to: detail.person.email,
+      to: last.from,
       subject,
       text: input.text,
       html: input.html,
-      personId: detail.person.id ?? undefined,
+      personId: last.person_id,
       inReplyTo: last.message_id ?? undefined,
       references,
       attachments: input.attachments,
@@ -428,6 +453,35 @@ export class EmailflareClient {
     return this.#request<{ ok: boolean; label: string }>(
       "DELETE",
       `/api/inbox/threads/${encodeURIComponent(threadId)}/labels/${encodeURIComponent(label)}`,
+    );
+  }
+
+  // Personal webhooks use this key's account at the selected inbox.
+  getNotifications(inboxId: string): Promise<NotificationPreferences> {
+    return this.#request("GET", `/api/inbox/inboxes/${encodeURIComponent(inboxId)}/notifications`);
+  }
+
+  configureNotifications(inboxId: string, changes: NotificationChanges): Promise<NotificationPreferences> {
+    return this.#request("PATCH", `/api/inbox/inboxes/${encodeURIComponent(inboxId)}/notifications`, { body: changes });
+  }
+
+  clearNotifications(inboxId: string): Promise<{ deleted: boolean }> {
+    return this.#request("DELETE", `/api/inbox/inboxes/${encodeURIComponent(inboxId)}/notifications`);
+  }
+
+  testNotifications(inboxId: string): Promise<{ id: string; status: "pending" }> {
+    return this.#request("POST", `/api/inbox/inboxes/${encodeURIComponent(inboxId)}/notifications/test`);
+  }
+
+  notificationHistory(inboxId: string): Promise<NotificationDelivery[]> {
+    return this.#request<{ data: NotificationDelivery[] }>(
+      "GET", `/api/inbox/inboxes/${encodeURIComponent(inboxId)}/notifications/deliveries`,
+    ).then((r) => r.data);
+  }
+
+  retryNotification(inboxId: string, deliveryId: string): Promise<{ id: string; status: "pending" }> {
+    return this.#request(
+      "POST", `/api/inbox/inboxes/${encodeURIComponent(inboxId)}/notifications/deliveries/${encodeURIComponent(deliveryId)}/retry`,
     );
   }
 
