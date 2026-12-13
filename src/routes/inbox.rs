@@ -121,7 +121,14 @@ async fn create_inbox(
         ));
     }
 
-    let (id, created) = ensure_inbox_with_mode(&state, &email, input.display_name, &mode).await?;
+    let (id, created) = ensure_inbox_with_mode(
+        &state,
+        &mut *state.db.acquire().await?,
+        &email,
+        input.display_name,
+        &mode,
+    )
+    .await?;
     if !created {
         return Err(AppError::conflict("Inbox already exists"));
     }
@@ -151,16 +158,9 @@ async fn create_inbox(
 /// Creates the inbox row if the address does not have one yet. Returns the id
 /// and whether this call created it, so callers can tell a fresh mailbox from
 /// one that already existed. Used by inbox creation and account creation.
-pub(crate) async fn ensure_inbox(
-    state: &SharedState,
-    email: &str,
-    display_name: Option<String>,
-) -> AppResult<(String, bool)> {
-    ensure_inbox_with_mode(state, email, display_name, "thread").await
-}
-
 pub(crate) async fn ensure_inbox_with_mode(
     state: &SharedState,
+    db: &mut sqlx::SqliteConnection,
     email: &str,
     display_name: Option<String>,
     mode: &str,
@@ -168,7 +168,7 @@ pub(crate) async fn ensure_inbox_with_mode(
     if let Some(id) =
         sqlx::query_scalar::<_, String>("SELECT id FROM inboxes WHERE email = ? LIMIT 1")
             .bind(email)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *db)
             .await?
     {
         return Ok((id, false));
@@ -188,7 +188,7 @@ pub(crate) async fn ensure_inbox_with_mode(
     .bind(if configured { 1 } else { 0 })
     .bind(&error)
     .bind(now_iso())
-    .execute(&state.db)
+    .execute(&mut *db)
     .await?;
     Ok((id, true))
 }
@@ -329,18 +329,28 @@ async fn add_member(
     Json(input): Json<MemberInput>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     user.require_admin()?;
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = ? LIMIT 1")
-        .bind(&input.user_id)
-        .fetch_optional(&state.db)
-        .await?;
-    if exists.is_none() {
-        return Err(AppError::not_found("User not found"));
-    }
-    sqlx::query("INSERT OR IGNORE INTO inbox_members (inbox_id, user_id) VALUES (?, ?)")
+    // Validate both parents in the insert itself, including concurrent deletion.
+    let result = sqlx::query(
+        "INSERT INTO inbox_members (inbox_id,user_id)
+         SELECT i.id,u.id FROM inboxes i CROSS JOIN users u WHERE i.id=? AND u.id=?
+         ON CONFLICT(inbox_id,user_id) DO NOTHING",
+    )
+    .bind(&id)
+    .bind(&input.user_id)
+    .execute(&state.db)
+    .await?;
+    if result.rows_affected() == 0 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM inbox_members WHERE inbox_id=? AND user_id=?)",
+        )
         .bind(&id)
         .bind(&input.user_id)
-        .execute(&state.db)
+        .fetch_one(&state.db)
         .await?;
+        if !exists {
+            return Err(AppError::not_found("Inbox or user not found"));
+        }
+    }
     Ok((StatusCode::CREATED, Json(json!({ "ok": true }))))
 }
 

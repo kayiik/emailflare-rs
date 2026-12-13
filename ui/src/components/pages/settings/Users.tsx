@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Plus, Users, Trash2, Copy, Check, Pencil, UserPlus, Key } from "lucide-react";
+import { isAxiosError } from "axios";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { getUsers, User, UserType, AccessType } from "@/lib/api";
@@ -235,7 +236,11 @@ export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
 			);
 			toast.success(result.inboxId ? "Account and mailbox created" : "Account created");
 		} catch (err: unknown) {
-			setAccountError(err instanceof Error ? err.message : "Failed to create the account.");
+			setAccountError(
+				isAxiosError(err) && typeof err.response?.data?.error === "string"
+					? err.response.data.error
+					: "Failed to create the account.",
+			);
 		} finally {
 			setCreatingAccount(false);
 		}
@@ -728,7 +733,7 @@ export default function UsersPage({ initialUsers }: UsersPageProps = {}) {
 					<DialogHeader>
 						<DialogTitle>Revoke access?</DialogTitle>
 						<DialogDescription>
-							This user will immediately lose access. Their data (emails, threads) will be retained.
+							This revokes the account’s keys, mailbox access and notifications. Shared mailboxes and mail history are kept. An empty personal mailbox created with this account will be removed.
 						</DialogDescription>
 					</DialogHeader>
 					<DialogFooter>

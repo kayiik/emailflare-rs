@@ -163,30 +163,40 @@ curl -X POST https://mail.example.com/api/setup \
 Then register the sending domain (`POST /api/domains`), create inboxes, and
 mint keys. See [`API.md`](API.md) and [`AGENT-ACCESS.md`](AGENT-ACCESS.md).
 
-For each agent: create the user (`POST /api/admin/users`, `loginDisabled` on by
-default), create its inbox, add it as a member, then create a key with
-`userId`. Four calls, no UI for it yet.
+Use [account setup](AGENT-SETUP.md) to provision a mailbox and a live
+member key. Remote MCP clients use the signed-in account’s own permissions.
 
 ## Backups
 
-The backup unit is `DATA_DIR` **plus** `SESSION_SECRET`.
-
-- SQLite runs in WAL mode: `emailflare.db`, `emailflare.db-wal` and
-  `emailflare.db-shm` are one database. Copy all three, or use
-  `sqlite3 emailflare.db ".backup '/backup/emailflare.db'"`, or stop the
-  service first.
-- `attachments/` and `emails/` hold the bytes that are not in SQLite.
-- Losing `SESSION_SECRET` invalidates every session and every reset link.
+Keep the complete `DATA_DIR` together, including SQLite, its WAL files,
+`attachments/` and `emails/`. Store the matching secrets separately. Protect
+the archive as a credential because SQLite contains webhook signing secrets.
+Stop writes before capturing a file-level copy. A SQLite online backup by
+itself cannot capture the corresponding attachment files.
 
 ## Upgrades
 
-1. Back up `DATA_DIR`.
-2. Replace the binary.
-3. Restart. Migrations run at startup and are additive.
+1. Check available disk space for a second copy of the mail table, rebuilt
+   indexes and WAL growth. Schedule a quiet window and pause delivery with
+   upstream retries enabled.
+2. Stop the service and take a consistent snapshot of the data directory.
+   Verify it in isolation with the original version, including SQLite integrity,
+   a mailbox membership, message and attachment checksum. Block external
+   network access on the restored instance to prevent sends and queued callbacks.
+3. Rehearse the upgrade on a separate copy. Migration 0008 rebuilds
+   `inbox_emails` for per-mailbox deduplication. Migration 0010 rebuilds
+   credential and membership tables, removing stale associations. Check
+   `PRAGMA integrity_check` and `PRAGMA foreign_key_check` after startup.
+4. Upgrade the stopped installation. Verify health, sign-in, mailbox
+   isolation and the restored data before resuming writes. Keep selected
+   senders disabled until the [inbound trust requirements](API.md#inbox-notifications)
+   have been verified for each mail path.
 
-Verify with `GET /api/setup/status` (`initialized: true`) and a login. A failed
-migration aborts startup; the old binary still works against the old schema
-only until a migration has run, so keep the backup.
+For rollback after migrations, stop the new process and preserve its data
+for reconciliation. Restore the original binary, matching secrets and the
+entire pre-upgrade snapshot into a fresh directory. Older binaries may
+reject later migrations. Reconcile messages received after the snapshot
+before bringing the restored instance back online.
 
 ## Security checklist
 
