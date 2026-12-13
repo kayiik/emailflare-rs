@@ -67,6 +67,12 @@ right inbox.
 
 A missing URL or secret also rejects rather than dropping mail.
 
+The adapter emits a fixed `operation=inbound_mail` and a failure class for
+missing bindings, message read failures, transport failures, a confirmed
+inbound secret mismatch, or an upstream failure. It leaves ordinary recipient
+and policy rejections quiet. No message, address, URL, header, credential,
+response body or raw exception is included in those diagnostics.
+
 ## Limits
 
 - 25 MiB per message, matching Cloudflare and the app.

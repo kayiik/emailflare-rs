@@ -65,8 +65,8 @@ shows a placeholder until the bundle is built.
   mailbox. Trust labels describe the sender; they never enforce a policy. A
   two-tool Code Mode MCP server ([`mcp/`](mcp/README.md)) puts the same client
   behind `search` and `execute`.
-- **Offline-first** — the default `log` mail driver records every send and logs
-  the message, so setup → send → inbox works with no external services.
+- **Offline-first** — the default `log` mail driver simulates sends without
+  putting recipients, subjects or message bodies in the service log.
 
 ## Quickstart
 
@@ -103,8 +103,8 @@ curl -X POST localhost:8788/api/inbound \
   -H 'content-type: message/rfc822' --data-binary @message.eml
 ```
 
-Then open <http://localhost:8788> and sign in. With `MAIL_DRIVER=log`,
-password-reset links are printed to the server log instead of being emailed.
+Then open <http://localhost:8788> and sign in. Password recovery requires a
+verified domain and a working delivery driver. Reset links never go to the log.
 
 ## Configuration
 
@@ -223,10 +223,9 @@ docs/                API, deployment, testing, Cloudflare, architecture
   password, inbox + reply, people, logs, suppressions, stats, domains, keys,
   templates, lists, playground, settings with 2FA + team invites + password
   change, webhooks, audit log, users, and the `/invite?token=…` accept page).
-- **Log mail driver by default.** Without Cloudflare credentials, sends are
-  recorded in `email_logs` and logged, so the whole flow is testable offline.
-  Password-reset links are written to the log in this mode (useful locally;
-  switch to the Cloudflare driver in production).
+- **Log mail driver by default.** Simulated sends still appear in the app's
+  `email_logs`. The service log records only that delivery was simulated.
+  Use the Cloudflare driver in production.
 - **Inbound is a webhook**, not a mail server. Point an MTA or Cloudflare Email
   Routing at `POST /api/inbound` with the raw message body. Both adapters ship:
   [`integrations/cloudflare`](integrations/cloudflare/README.md) (Worker) and
