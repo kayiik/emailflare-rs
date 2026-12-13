@@ -2,6 +2,7 @@ pub mod domains;
 pub mod inbox;
 pub mod keys;
 pub mod logs;
+pub mod mcp_connectors;
 pub mod misc;
 pub mod notifications;
 pub mod public;
@@ -196,6 +197,7 @@ fn protected_routes() -> Router<SharedState> {
     Router::new()
         .nest("/domains", domains::routes())
         .nest("/keys", keys::routes())
+        .nest("/mcp/connectors", mcp_connectors::routes())
         .nest("/logs", logs::routes())
         .nest("/stats", stats::routes())
         .nest("/templates", templates::routes())

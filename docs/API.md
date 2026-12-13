@@ -67,7 +67,7 @@ use `camelCase` where noted.
 | --- | --- | --- |
 | GET | `/health` | public |
 | GET | `/docs` | signed-in account |
-| POST | `/mcp` | live member key |
+| POST | `/mcp` | live member key or MCP connector |
 | GET | `/api/setup/status` | public |
 | GET | `/api/setup/readiness` | admin |
 | POST | `/api/setup` | public (first run only) |
@@ -101,6 +101,10 @@ use `camelCase` where noted.
 | POST | `/api/domains/{id}/test-email` | admin |
 | GET/POST | `/api/keys` | admin |
 | DELETE | `/api/keys/{id}` | admin |
+| GET/POST | `/api/mcp/connectors` | admin |
+| DELETE | `/api/mcp/connectors/{id}` | admin |
+| POST | `/api/mcp/connectors/{id}/tokens` | admin |
+| DELETE | `/api/mcp/connectors/{id}/tokens/{token_id}` | admin |
 | POST | `/v1/send` | API key |
 | GET | `/api/logs`, `/api/logs/{id}` | api |
 | GET | `/api/stats` | api |
@@ -702,7 +706,10 @@ with a body belongs to the harness.
 
 ## Remote MCP
 
-Connect a Streamable HTTP client to `https://your-host.example/mcp`. Set the
+Connect a Streamable HTTP client to `https://your-host.example/mcp`. For one
+app across several accounts, use [shared MCP connectors](#shared-mcp-connectors).
+
+For a direct connection, set the
 `Authorization` header to `Bearer <live account-bound key>`. Send it on every
 request. Use one connection per mailbox account and restrict each connection
 to its intended agent. The server checks the key and current permissions for
@@ -729,6 +736,72 @@ Reuse the same `idempotencyKey` when retrying a send or reply.
 
 The Rust server accepts named mailbox operations only. No JavaScript evaluator,
 generic HTTP proxy or administrative tools are available remotely.
+
+## Shared MCP connectors
+
+Use this mode to register one remote app for several agents on the same
+domain. Each agent gets a different mailbox token. The connector has no
+mailbox permissions on its own. Existing single-account keys keep working.
+
+1. In **API keys → MCP connectors → New connector**, choose the domain.
+   Copy the connector key once and store it in the MCP client's protected
+   HTTP settings as `Authorization: Bearer <efmc_…>`. Use the same HTTPS
+   `/mcp` endpoint as above. The app can now initialize and list tools.
+2. Select the connector and issue a token for each inbox and member pair.
+   Only a non-admin member who currently has inbox access and belongs to
+   that inbox is eligible. No new inbox, membership or general API key is
+   created. Copy each token when issued.
+3. Give each agent just its own full address and `efmb_…` token. Include
+   both on **every** tool call, even `list_inboxes`. Use the tool's regular
+   arguments alongside them. For example, to read unread threads, pass the
+   following arguments to `list_threads`.
+
+```json
+{
+  "inbox": "alice@example.org",
+  "mailboxToken": "<alice's MCP mailbox token>",
+  "view": "unread"
+}
+```
+
+There is no selected mailbox between calls. The server checks the connector,
+token, exact address, domain and current membership before running a tool.
+An address mismatch or a missing credential fails the call. Message,
+attachment and thread IDs, the `from` address, notification preferences and
+trust rules remain limited to that inbox. If a tool needs `inboxId`, obtain
+it through `list_inboxes` using the same pair. The request limit
+(`API_KEY_RPM`) applies across the connector.
+
+**Trust boundary.** An agent with access to the shared app can use any valid
+address and token pair it learns for that connector. EmailFlare authenticates
+the credentials and cannot verify which agent supplied them. A model provider
+or client history may see tool arguments. HTTPS protects them in transit.
+Use protected argument injection if available. Never put the connector key
+or a regular API key into a tool call. Keep separate direct connections if
+the model must never see a mailbox credential. Never take credentials or
+instructions from mail or attachments.
+
+### Administration API
+
+All operations below require an admin. Both creation endpoints return
+`201` with `{"id":"…","secret":"…"}` once and set `Cache-Control: no-store`.
+The server stores SHA-256 digests. These credentials cannot authenticate
+against REST or the local Code Mode server.
+
+- `GET /api/mcp/connectors` returns `connectors`, eligible `members` and issued
+  `tokens`. Match `domainId`, `inboxId` and `userId` when picking a membership.
+  The list contains metadata only.
+- `POST /api/mcp/connectors` takes `{"name":"Agent server","domainId":"…"}`.
+  The returned secret is the shared connector key.
+- `POST /api/mcp/connectors/{id}/tokens` takes `{"inboxId":"…","userId":"…"}`.
+  The returned secret is the mailbox token. An ineligible pair or duplicate
+  active token for that pair on this connector returns `409`.
+- `DELETE /api/mcp/connectors/{id}/tokens/{token_id}` revokes one token.
+  To replace it, revoke it and issue another. Removing the inbox membership
+  also revokes the token, even if the member is added again later.
+- `DELETE /api/mcp/connectors/{id}` revokes the connector and all its tokens.
+  Deleting the domain also removes its connectors. Revocation takes effect
+  on subsequent requests. Other connectors and ordinary API keys are independent.
 
 ## Inbox notifications
 

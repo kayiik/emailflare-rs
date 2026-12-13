@@ -42,6 +42,12 @@ For remote access add a Streamable HTTP MCP connection at
 header. Limit the connection to the intended agent. See [remote MCP](API.md#remote-mcp)
 and [inbox notifications](API.md#inbox-notifications).
 
+For one server-side app shared by several agents, use a
+[shared MCP connector](API.md#shared-mcp-connectors) with one mailbox token
+per inbox and member. The connector key goes in the protected header.
+Tool arguments can be visible to your model provider, so only use this
+mode if that is acceptable.
+
 For the local client, use these environment variables:
 
 ```bash
@@ -51,7 +57,7 @@ EMAILFLARE_TOKEN=eflive_…
 
 Point the harness at [`agent/SKILL.md`](../agent/SKILL.md) and
 [`agent/client.ts`](../agent/client.ts), or at the MCP server in
-[`mcp/`](../mcp/README.md) — the key is the same either way.
+[`mcp/`](../mcp/README.md) — these local options use the regular API key.
 
 A first check that the whole chain works:
 

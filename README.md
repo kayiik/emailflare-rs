@@ -73,7 +73,8 @@ shows a placeholder until the bundle is built.
 - **Inbox notifications** — personal signed webhooks for all mail or selected
   senders, with durable delivery, retries and history. See [the contract](docs/API.md#inbox-notifications).
 - **Remote MCP** — connect a Streamable HTTP client to the [Rust endpoint](docs/API.md#remote-mcp)
-  with a live member key and use the 19 named tools for that account's mailboxes.
+  with a live member key, or use one [shared connector](docs/API.md#shared-mcp-connectors)
+  for multiple agents with separate, revocable, single-inbox tokens.
 - **Agent-ready** — a user-bound API key plus a small typed client
   ([`agent/`](agent/README.md)) lets an agent read, reply, label, and poll a
   mailbox. Trust labels describe the sender; they never enforce a policy. A

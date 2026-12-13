@@ -152,6 +152,15 @@ cd ui && ./node_modules/.bin/tsc -p ../agent/tsconfig.json   # or make agent-che
 The fixtures in [`agent/evals/`](../agent/evals/README.md) are harness-neutral
 mechanical checks, not part of this suite.
 
+## Remote MCP and inbox notifications
+
+After `cargo build --locked`, run `python3 tests/inbox-notifications.py`.
+This starts disposable loopback servers with temporary databases and the
+log mailer. It covers the upgrade path, notifications, account cleanup,
+direct member keys and shared connectors. The connector tests include
+concurrent calls, two inboxes for one member, revocation and cross-inbox
+denials. No external mail delivery or live credentials are needed.
+
 ## MCP server suite
 
 `tests/mcp-server.mjs` provisions its own domain, inbox, agent user and bound

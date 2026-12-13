@@ -48,7 +48,7 @@ def server(folder, trusted=True):
         log.seek(0)
         captured = log.read()
         log.close()
-        for marker in (secret, "private-path", "Private body", "owner@example.org", "eflive_"):
+        for marker in (secret, "private-path", "Private body", "owner@example.org", "eflive_", "efmc_", "efmb_"):
             assert marker not in captured, "private MCP data appeared in diagnostics"
 
 
@@ -339,9 +339,137 @@ def offboard(folder):
         print("PASS  credential cleanup, atomic rollback, mailbox retention and safe address reuse")
 
 
+def connectors(folder):
+    with server(folder):
+        check(admin.post(base + "/api/setup", json={
+            "email": "admin@example.com", "name": "Admin", "password": "password123"}), 201)
+        domain = admin.post(base + "/api/domains", json={"name": "inbox.test"}).json()["id"]
+        other = admin.post(base + "/api/domains", json={"name": "other.test"}).json()["id"]
+        a, b = account("alice"), account("bob")
+        aid, bid = a["inboxId"], b["inboxId"]
+        legacy = key(a["id"])
+        root = base + "/api/mcp/connectors"
+
+        def create(name, domain_id=domain):
+            response = admin.post(root, json={"name": name, "domainId": domain_id})
+            assert response.headers["Cache-Control"] == "no-store"
+            return check(response, 201)
+
+        def tokens(connector):
+            return root + "/" + connector["id"] + "/tokens"
+
+        def issue(connector, owner, inbox_id, status=201):
+            res = admin.post(tokens(connector), json={"userId": owner["id"], "inboxId": inbox_id})
+            if status == 201:
+                assert res.headers["Cache-Control"] == "no-store"
+            return check(res, status)
+
+        for method in ("get", "post"):
+            res = requests.request(method, root, json={"name": "test", "domainId": domain}, headers=bearer(legacy))
+            assert res.status_code == 403
+        one, two, wrong = create("One"), create("Two"), create("Other domain", other)
+        shared = {"key": one["secret"]}
+        ta, tb = issue(one, a, aid), issue(one, b, bid)
+        issue(one, a, aid, 409)
+        issue(one, a, bid, 409)
+        issue(wrong, a, aid, 409)
+        # A member can later acquire another inbox. Existing tokens must never widen.
+        members = settings(b).removesuffix("/notifications") + "/members"
+        assert admin.post(members, json={"userId": a["id"]}).ok
+        tab = issue(one, a, bid)
+        ca = {"inbox": a["email"], "mailboxToken": ta["secret"]}
+        cb = {"inbox": b["email"], "mailboxToken": tb["secret"]}
+        cab = {**cb, "mailboxToken": tab["secret"]}
+        for credential in (one, ta):
+            assert requests.get(base + "/api/auth/me", headers=bearer({"key": credential["secret"]})).status_code == 401
+        rpc({"key": ta["secret"]}, "tools/list", {}, 401)
+        rpc(shared, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                   "clientInfo": {"name": "integration", "version": "1"}})
+        tools = rpc(shared, "tools/list", {})["result"]["tools"]
+        direct = rpc(legacy, "tools/list", {})["result"]["tools"]
+        assert {t["name"] for t in tools} == {t["name"] for t in direct}
+        assert "mailboxToken" not in json.dumps(direct)
+        for tool in tools:
+            schema = tool["inputSchema"]
+            assert {"inbox", "mailboxToken"} <= set(schema["required"])
+            assert schema["properties"]["inbox"]["type"] == "string"
+            assert schema["additionalProperties"] is False
+            call(shared, tool["name"], denied=True)
+        for bad in ({"inbox": a["email"]}, {"mailboxToken": ta["secret"]},
+                    {**ca, "inbox": b["email"]}, {**ca, "mailboxToken": legacy["key"]},
+                    {**ca, "mailboxToken": None}, {**cb, "inbox": ""}):
+            call(shared, "list_inboxes", bad, denied=True)
+        call({"key": two["secret"]}, "list_inboxes", ca, denied=True)
+        print("PASS  connector discovery, required arguments, key separation and domain/member checks")
+
+        ma, mb = receive(a["email"], "alpha"), receive(b["email"], "beta")
+        assert len(call(legacy, "list_inboxes")) == 2
+        def read(args):
+            assert [i["email"] for i in call(shared, "list_inboxes", args)] == [args["inbox"]]
+            assert [t["inbox_address"] for t in call(shared, "list_threads", args)["data"]] == [args["inbox"]]
+            assert call(shared, "thread_counts", args)["unread"] == 1
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(read, [ca, cb, cab, ca] * 5))
+        with sqlite3.connect(folder / "mail.db") as db:
+            db.execute("INSERT INTO attachments VALUES('att',?,'a.txt','text/plain','a.txt',3,'now')", (mb["emailId"],))
+        (folder / "a.txt").write_bytes(b"abc")
+        assert call(shared, "download_attachment", {**cb, "attachmentId": "att"})["content"] == "YWJj"
+        for name, args in [
+            ("download_attachment", {"attachmentId": "att"}),
+            ("get_thread", {"threadId": mb["threadId"]}),
+            ("mark_read", {"threadId": mb["threadId"], "read": True}),
+            ("set_thread_state", {"threadId": mb["threadId"], "isArchived": True}),
+            ("set_label", {"threadId": mb["threadId"], "label": "junk"}),
+            ("reply", {"threadId": mb["threadId"], "text": "No"}),
+            ("reply", {"threadId": ma["threadId"], "emailId": mb["emailId"], "text": "No"}),
+            ("trusted_senders", {"inboxId": bid}),
+            ("configure_notifications", {"inboxId": bid, "changes": {"addSender": "owner@example.org"}}),
+        ]:
+            call(shared, name, {**ca, **args}, denied=True)
+        read(cb)
+        message = {"from": b["email"], "to": "recipient@example.org", "subject": "Test",
+                   "text": "Local log only", "idempotencyKey": "same"}
+        call(shared, "send", {**ca, **message}, denied=True)
+        first = call(shared, "send", {**ca, **message, "from": a["email"]})
+        second = call(shared, "send", {**cab, **message})
+        assert first["id"] != second["id"]
+        assert call(shared, "send", {**cab, **message})["cached"]
+        assert call(shared, "reply", {**cb, "threadId": mb["threadId"], "text": "Hi"})["threadId"] == mb["threadId"]
+        call(shared, "configure_notifications", {**cab, "inboxId": bid, "changes": {"addSender": "owner@example.org"}})
+        assert call(shared, "get_notifications", {**cb, "inboxId": bid})["senders"] == []
+        assert call(shared, "get_notifications", {**cab, "inboxId": bid})["senders"] == ["owner@example.org"]
+        print("PASS  concurrent mailbox isolation, attachments, threads, sends, retries and personal notifications")
+
+        data = check(admin.get(root))
+        assert len(data["tokens"]) == 3 and len(data["members"]) == 3
+        with sqlite3.connect(folder / "mail.db") as db:
+            snapshot = json.dumps([data, tools]) + "".join(db.iterdump())
+            for item in (one, two, wrong, ta, tb, tab):
+                assert item["secret"] not in snapshot
+        permissions = base + "/api/admin/users/" + b["id"] + "/permissions"
+        assert admin.patch(permissions, json={"accessTypes": []}).ok
+        call(shared, "list_inboxes", cb, denied=True)
+        assert admin.patch(permissions, json={"accessTypes": ["inbox"]}).ok
+        assert admin.delete(tokens(two) + "/" + ta["id"]).status_code == 404
+        assert admin.delete(tokens(one) + "/" + ta["id"]).ok
+        call(shared, "list_inboxes", ca, denied=True)
+        assert len(call(legacy, "list_inboxes")) == 2
+        assert admin.delete(members + "/" + a["id"]).ok
+        assert admin.post(members, json={"userId": a["id"]}).ok
+        call(shared, "list_inboxes", cab, denied=True)
+        assert len(call(shared, "list_inboxes", cb)) == 1
+        assert admin.delete(root + "/" + one["id"]).ok
+        rpc(shared, "tools/list", {}, 401)
+        assert not check(admin.get(root))["tokens"]
+        print("PASS  no plaintext keys, permission checks and token, membership and connector revocation")
+
+
 if __name__ == "__main__":
     upgrade()
     with tempfile.TemporaryDirectory() as tmp:
         run(Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         offboard(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        connectors(Path(tmp))
