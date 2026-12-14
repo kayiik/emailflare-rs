@@ -72,6 +72,9 @@ jobs:
       - name: Remote MCP and inbox notification checks
         run: python3 tests/inbox-notifications.py
 
+      - name: Signed remote MCP checks
+        run: node tests/mcp-signatures.mjs
+
       - name: Start server
         run: |
           rm -rf data

@@ -3,6 +3,7 @@ pub mod inbox;
 pub mod keys;
 pub mod logs;
 pub mod mcp_connectors;
+pub mod mcp_signatures;
 pub mod misc;
 pub mod notifications;
 pub mod public;

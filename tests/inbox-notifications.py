@@ -115,6 +115,13 @@ def upgrade():
         db.execute("INSERT INTO password_resets VALUES ('old','gone','later',0,'today')")
         db.execute("INSERT INTO inbox_members VALUES ('orphan','gone')")
         for script in sorted(Path("migrations").glob("*.sql")):
+            if script.name.startswith("0012_"):
+                db.execute("INSERT INTO domains (id,name,cf_zone_id,created_at) VALUES ('d','old.test','','today')")
+                db.execute("INSERT INTO users (id,name,email,password_hash,created_at) VALUES ('u','Old','old@old.test','hash','today')")
+                db.execute("INSERT INTO inboxes (id,email,display_name,created_at) VALUES ('i','old@old.test','Old','today')")
+                db.execute("INSERT INTO inbox_members VALUES ('i','u')")
+                db.execute("INSERT INTO mcp_connectors VALUES ('c','Existing','d','old-connector-hash','today')")
+                db.execute("INSERT INTO mcp_mailbox_tokens VALUES ('token','c','i','u','old-token-hash','today')")
             if int(script.name.split("_")[0]) > 7:
                 db.executescript(script.read_text())
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
@@ -123,6 +130,8 @@ def upgrade():
         assert db.execute("SELECT * FROM inbox_emails").fetchall() == original
         assert db.execute("SELECT id FROM attachments WHERE email_id='e'").fetchall() == [("a",)]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert db.execute("SELECT auth_mode,key_hash FROM mcp_connectors WHERE id='c'").fetchone() == ("token", "old-connector-hash")
+        assert db.execute("SELECT token_hash FROM mcp_mailbox_tokens WHERE id='token'").fetchone() == ("old-token-hash",)
         print("PASS  upgrade preserves existing mail, authentication results and attachments")
 
 

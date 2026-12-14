@@ -105,6 +105,8 @@ use `camelCase` where noted.
 | DELETE | `/api/mcp/connectors/{id}` | admin |
 | POST | `/api/mcp/connectors/{id}/tokens` | admin |
 | DELETE | `/api/mcp/connectors/{id}/tokens/{token_id}` | admin |
+| POST | `/api/mcp/connectors/{id}/signing-keys` | admin |
+| DELETE | `/api/mcp/connectors/{id}/signing-keys/{key_id}` | admin |
 | POST | `/v1/send` | API key |
 | GET | `/api/logs`, `/api/logs/{id}` | api |
 | GET | `/api/stats` | api |
@@ -803,7 +805,112 @@ against REST or the local Code Mode server.
   Deleting the domain also removes its connectors. Revocation takes effect
   on subsequent requests. Other connectors and ordinary API keys are independent.
 
+### Signed shared connectors
+
+Signed connectors are an optional server authentication mode at the same HTTPS
+`/mcp` endpoint. Existing account keys and shared mailbox tokens keep their
+behavior and tool schemas. Existing connectors migrate to `authMode: "token"`.
+The mode is fixed at creation; a signed connector never accepts a mailbox token
+as a substitute for a proof.
+
+Create a connector through `POST /api/mcp/connectors` with
+`{"name":"Signed agents","domainId":"…","authMode":"signed"}`. Its shared
+connector secret remains in the HTTP Bearer header and permits initialization
+and tool discovery only. The response has the existing `id` and one-time
+`secret` fields. Omitting `authMode` still creates a token connector.
+
+Register a public key with
+`POST /api/mcp/connectors/{id}/signing-keys`:
+
+```json
+{
+  "name": "Alice",
+  "inboxId": "…",
+  "userId": "…",
+  "publicKey": "<base64url of the raw 32-byte Ed25519 public key, without padding>"
+}
+```
+
+An admin must choose a current eligible member and one inbox on the connector's
+domain. Registration returns `201` with `{"id":"…"}`; this is the JWS key ID.
+The same public key cannot be registered twice on a connector, including for a
+different mailbox. Registering a new public key before deleting the old one
+allows rotation. The API supports a public-key field only, rejects invalid or
+weak public points, and never generates or stores private signing keys. Admins
+must export the public JWK `x` value; raw key material cannot reliably identify
+itself as public or private merely by its length. Signed key management is
+currently API-only.
+
+`GET /api/mcp/connectors` adds `authMode` to each connector and a `signingKeys`
+array containing `id`, `connectorId`, `inboxId`, `userId`, `name`, `publicKey`
+and `createdAt`. All key management requires an admin. Revoke with
+`DELETE /api/mcp/connectors/{id}/signing-keys/{key_id}`. Removing the membership,
+account or connector cascades to its registrations and consumed proofs;
+rejoining a mailbox does not revive its old key IDs. Every call also checks
+current inbox access. These registrations do not authenticate REST requests.
+
+Signed connectors advertise `inbox` and `proof` on every mailbox tool instead
+of `mailboxToken`. `proof` is a compact JWS signed with Ed25519. Its protected
+header must contain exactly:
+
+```json
+{"alg":"EdDSA","typ":"emailflare-mcp+jwt","kid":"<registered key ID>"}
+```
+
+The signed payload contains exactly these claims:
+
+```json
+{
+  "aud": "https://mail.example.org/mcp",
+  "connectorId": "<connector ID>",
+  "inbox": "alice@example.org",
+  "tool": "list_threads",
+  "arguments": {"view":"unread"},
+  "iat": 1797200000,
+  "exp": 1797200060,
+  "jti": "<fresh random nonce>"
+}
+```
+
+`aud` must equal `PUBLIC_URL` without trailing slashes plus `/mcp`. The inbox
+claim must be the lowercase full address. `tool` matches `tools/call.params.name`.
+`arguments` is the complete ordinary tool arguments object, excluding the
+outer `inbox` and `proof`. The server compares the authenticated object with
+the supplied arguments, including recipients, bodies, attachments, IDs and
+options. JSON object ordering is irrelevant. Signing the original JWS payload
+bytes avoids a separate canonicalization convention.
+
+`iat` and `exp` are integer Unix seconds. Proof lifetime is at most 60 seconds,
+`iat` may be at most 5 seconds ahead of the server, and expired proofs are
+rejected without an expiration grace period. `jti` must be 16–128 ASCII
+characters from `A-Z`, `a-z`, `0-9`, `-` and `_`; generate it with at least
+128 bits of randomness. EmailFlare atomically records accepted nonces per key
+in SQLite before dispatch, preserving replay protection across restarts.
+A proof is consumed even if the subsequent tool operation fails. A retry needs
+a new proof; the existing send/reply `idempotencyKey` still prevents duplicate
+mail after an ambiguous response.
+
+The corresponding MCP arguments are:
+
+```json
+{
+  "inbox": "alice@example.org",
+  "proof": "<compact JWS>",
+  "view": "unread"
+}
+```
+
+Malformed, altered, expired, replayed or revoked proofs fail the call. Another
+mailbox, connector, server, tool or argument set requires its own valid proof.
+The server derives permissions from the registered membership and reuses the
+same single-inbox handlers as token connectors. It does not trust a supplied
+agent name as an identity. Both arguments and proof count toward the 25 MiB
+HTTP request limit. Proofs carry readable signed data, so HTTPS is still
+required. The private key is never an MCP argument. Client signing and OpenBot
+configuration are separate from this server contract.
+
 ## Inbox notifications
+
 
 Open **Inbox → My notifications**, choose a mailbox and configure your
 webhook. **Manage** opens the searchable sender list. Each account has
