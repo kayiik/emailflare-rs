@@ -17,14 +17,9 @@ Nothing yet.
 - One shared remote MCP app can now serve several agents: a connector key
   authenticates the app, and each call carries `inbox` and `mailboxToken` so it
   is scoped to one mailbox. Admins issue and revoke both kinds of credential in
-  **API keys → MCP connectors**, and a secret is shown once
+  **API keys → MCP connectors**, and a secret is shown once. Removing a
+  membership or a connector cascades to its grants
   ([#33](https://github.com/kayiik/emailflare-rs/pull/33)).
-
-### Changed
-
-- Release build for the shared MCP connectors; only the application version in
-  `Cargo.toml` and `Cargo.lock` changed
-  ([#34](https://github.com/kayiik/emailflare-rs/pull/34)).
 
 ## [0.2.0] - 2026-12-13
 
@@ -60,8 +55,8 @@ Nothing yet.
 
 ### Security
 
-- A revoked member, key or connector loses mailbox access, and an account
-  deletion cannot leave a pending send or a live webhook behind
+- A revoked member or key loses mailbox access, and an account deletion cannot
+  leave a pending send or a live webhook behind
   ([#32](https://github.com/kayiik/emailflare-rs/pull/32)).
 
 ## [0.1.1] - 2026-12-13
@@ -177,3 +172,9 @@ Nothing yet.
   ([#22](https://github.com/kayiik/emailflare-rs/pull/22)).
 - Release asset collection ignores buildx records, which had broken the first
   release run ([#24](https://github.com/kayiik/emailflare-rs/pull/24)).
+
+[Unreleased]: https://github.com/kayiik/emailflare-rs/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kayiik/emailflare-rs/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/kayiik/emailflare-rs/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/kayiik/emailflare-rs/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/kayiik/emailflare-rs/releases/tag/v0.1.0
