@@ -27,11 +27,11 @@ jobs:
       AUTO_VERIFY_DOMAINS: "1"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -43,9 +43,9 @@ jobs:
       - name: Typecheck agent client
         run: cd ui && ./node_modules/.bin/tsc -p ../agent/tsconfig.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build
         run: cargo build --locked
@@ -59,7 +59,7 @@ jobs:
       - name: Test inbound Worker adapter
         run: cd integrations/cloudflare && npm test
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
@@ -100,7 +100,7 @@ jobs:
 
       - name: Upload server log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: server-log
           path: /tmp/emailflare.log
@@ -111,7 +111,7 @@ jobs:
         run: tar -czf "$RUNNER_TEMP/emailflare-ci.tar.gz" target/debug/emailflare ui/dist
 
       - name: Keep the tested server for browser checks
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ci-server-${{ github.sha }}
           path: ${{ runner.temp }}/emailflare-ci.tar.gz
@@ -134,18 +134,18 @@ jobs:
       E2E_BASE: http://127.0.0.1:8791
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: tests/browser/package-lock.json
 
       - name: Download the tested server
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ci-server-${{ github.sha }}
           path: ${{ runner.temp }}/emailflare-ci
@@ -158,7 +158,7 @@ jobs:
 
       - name: Cache browser test dependencies
         id: browser-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tests/browser/node_modules
           key: browser-node-modules-${{ hashFiles('tests/browser/package-lock.json') }}
@@ -203,7 +203,7 @@ jobs:
 
       - name: Upload screenshots on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: browser-screenshots
           path: tests/browser/screenshots-ui
@@ -211,7 +211,7 @@ jobs:
 
       - name: Upload browser server log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: browser-server-log
           path: /tmp/emailflare-browser.log
