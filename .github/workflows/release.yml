@@ -92,7 +92,7 @@ jobs:
           name: emailflare-${{ matrix.target }}
           path: emailflare-${{ matrix.target }}.tar.gz
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
   macos:
     needs: [validate, ci]
@@ -142,7 +142,7 @@ jobs:
           name: emailflare-macos-universal
           path: emailflare-macos-universal.tar.gz
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
   windows:
     needs: [validate, ci]
@@ -185,7 +185,7 @@ jobs:
           name: emailflare-x86_64-pc-windows-msvc
           path: emailflare-x86_64-pc-windows-msvc.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
   docker:
     name: Docker image
