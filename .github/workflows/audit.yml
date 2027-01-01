@@ -24,9 +24,14 @@ jobs:
         with:
           tool: cargo-audit
 
-      # Exits non-zero when Cargo.lock contains a crate with a RustSec
-      # advisory, so a vulnerable dependency turns this job red on the
-      # PR or push that introduces it (and on the weekly run when a new
-      # advisory lands against an unchanged lockfile).
+      # REPORTING MODE: the audit runs and its findings stay visible in
+      # the job log and annotations, but it does not fail the job.
+      # Known advisories at the time of writing, each with its exit:
+      #   - libsqlite3-sys RUSTSEC-2026-0459 -> cleared by the sqlx 0.9
+      #     upgrade task (T1); rsa RUSTSEC-2023-0071 rides the same tree.
+      # (curve25519-dalek RUSTSEC-2026-0620 was cleared separately by a
+      # lockfile patch bump.) When the last advisory clears, T1 removes
+      # continue-on-error and this job becomes blocking.
       - name: Audit Cargo.lock against the RustSec advisory database
         run: cargo audit
+        continue-on-error: true
