@@ -17,6 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { getInboxTemplates, type Inbox, type InboxTemplate, type ThreadItem } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { htmlToText } from "@/lib/inbox/format";
 import FromSelect from "./FromSelect";
 
 export interface ReplyPayload {
@@ -88,7 +89,7 @@ export default function InlineComposer({
 	}
 
 	function insertTemplate(tpl: InboxTemplate) {
-		const plain = tpl.body_html.replace(/<[^>]*>/g, "").trim();
+		const plain = htmlToText(tpl.body_html).trim();
 		setBody((prev) => (prev ? `${prev}\n\n${plain}` : plain));
 	}
 
