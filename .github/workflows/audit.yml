@@ -1,0 +1,32 @@
+name: Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-audit
+
+      # Exits non-zero when Cargo.lock contains a crate with a RustSec
+      # advisory, so a vulnerable dependency turns this job red on the
+      # PR or push that introduces it (and on the weekly run when a new
+      # advisory lands against an unchanged lockfile).
+      - name: Audit Cargo.lock against the RustSec advisory database
+        run: cargo audit
