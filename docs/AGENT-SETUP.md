@@ -54,6 +54,11 @@ Public keys are registered through the admin API for one member and mailbox.
 Existing account-key and mailbox-token configurations continue working.
 Client signing and harness configuration are separate setup decisions.
 
+**Held from production use:** do not create a production signed connector
+until a client signer has passed an interop test against the signed
+contract in [API.md](API.md#signed-shared-connectors). Signed mode is
+available on the server; it is not yet usable end to end.
+
 For the local client, use these environment variables:
 
 ```bash
