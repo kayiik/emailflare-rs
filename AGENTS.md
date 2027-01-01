@@ -1,7 +1,7 @@
 # emailflare-rs
 
 Rust rebuild of EmailFlare: HTTP send API plus shared team inbox in one binary.
-Private repo `kayiik/emailflare-rs`. Upstream TypeScript app: `0xdps/emailflare`.
+Public repo `kayiik/emailflare-rs`. Upstream TypeScript app: `0xdps/emailflare`.
 
 ## Stack
 - Rust 2021 / cargo, axum 0.8, tokio, sqlx + SQLite
@@ -60,7 +60,7 @@ CI sets the same environment values as the export block above. Plain
 - dashboard built: `cd ui && npm ci && npm run build`
 - `cargo build --locked` clean
 - `cargo clippy --all-targets --locked -- -D warnings` clean
-- `cd integrations/cloudflare && npm test` clean (9 Worker adapter checks)
+- `cd integrations/cloudflare && npm test` clean (11 Worker adapter checks)
 - `python3 tests/api-docs.py` clean (the API endpoint index matches the router)
 - server answers `GET /health` with 200
 - `GET /` returns 200 with the dashboard HTML (not 503)
@@ -82,5 +82,5 @@ CI sets the same environment values as the export block above. Plain
   `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`; no root needed.
 
 ## Status
-- owner agent: none yet
-- current next step: first pass of the server loop (build -> serve -> drive) on a box with cargo
+- owner agent: EmailFlare Owner (OSS foundation owner seat, seated 2026-12-31)
+- current next step: signed MCP server support is merged (#35) but held from production use until a client signer passes an interop test; issue #36 (inbound Worker diagnostics rollout) waits on Cloudflare access
