@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import FromSelect from "./FromSelect";
 import { Inbox as InboxType, getInboxTemplates, InboxTemplate } from "@/lib/api";
+import { htmlToText } from "@/lib/inbox/format";
 
 interface ComposeModalProps {
 	open: boolean;
@@ -100,7 +101,7 @@ export default function ComposeModal({
 	}
 
 	function insertTemplate(tpl: InboxTemplate) {
-		const plain = tpl.body_html.replace(/<[^>]*>/g, "").trim();
+		const plain = htmlToText(tpl.body_html).trim();
 		setBody((prev) => (prev ? `${prev}\n\n${plain}` : plain));
 		if (!subject && tpl.subject) setSubject(tpl.subject);
 	}
