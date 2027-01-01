@@ -28,6 +28,11 @@ pub fn routes() -> Router<SharedState> {
         .route("/{id}", delete(revoke))
         .route("/{id}/tokens", post(issue))
         .route("/{id}/tokens/{token_id}", delete(revoke_token))
+        .route("/{id}/signing-keys", post(super::mcp_signatures::register))
+        .route(
+            "/{id}/signing-keys/{key_id}",
+            delete(super::mcp_signatures::revoke),
+        )
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -36,6 +41,7 @@ struct Connector {
     id: String,
     name: String,
     domain_id: String,
+    auth_mode: String,
     created_at: String,
 }
 
@@ -64,7 +70,7 @@ struct Token {
 async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<Value>> {
     user.require_admin()?;
     let connectors = sqlx::query_as::<_, Connector>(
-        "SELECT id,name,domain_id,created_at FROM mcp_connectors ORDER BY created_at DESC",
+        "SELECT id,name,domain_id,auth_mode,created_at FROM mcp_connectors ORDER BY created_at DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -77,8 +83,9 @@ async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<
          FROM mcp_mailbox_tokens t JOIN inboxes i ON i.id=t.inbox_id JOIN users u ON u.id=t.user_id
          ORDER BY i.email,u.email",
     ).fetch_all(&state.db).await?;
+    let signing_keys = super::mcp_signatures::list(&state).await?;
     Ok(Json(
-        json!({"connectors":connectors, "members":members, "tokens":tokens}),
+        json!({"connectors":connectors, "members":members, "tokens":tokens, "signingKeys":signing_keys}),
     ))
 }
 
@@ -87,6 +94,16 @@ async fn list(State(state): State<SharedState>, user: CurrentUser) -> AppResult<
 struct NewConnector {
     name: String,
     domain_id: String,
+    #[serde(default)]
+    auth_mode: AuthMode,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AuthMode {
+    #[default]
+    Token,
+    Signed,
 }
 
 fn created(id: String, secret: String) -> Response {
@@ -114,13 +131,17 @@ async fn create(
     let key = format!("{CONNECTOR_PREFIX}{}", random_hex(32));
     let mut tx = state.db.begin().await?;
     let inserted = sqlx::query(
-        "INSERT INTO mcp_connectors (id,name,domain_id,key_hash,created_at)
-         SELECT ?,?,id,?,? FROM domains WHERE id=?",
+        "INSERT INTO mcp_connectors (id,name,domain_id,key_hash,created_at,auth_mode)
+         SELECT ?,?,id,?,?,? FROM domains WHERE id=?",
     )
     .bind(&id)
     .bind(name)
     .bind(sha256_hex(&key))
     .bind(now_iso())
+    .bind(match input.auth_mode {
+        AuthMode::Token => "token",
+        AuthMode::Signed => "signed",
+    })
     .bind(input.domain_id)
     .execute(&mut *tx)
     .await?;
@@ -161,7 +182,7 @@ async fn issue(
         "INSERT INTO mcp_mailbox_tokens (id,connector_id,inbox_id,user_id,token_hash,created_at)
          SELECT ?,c.id,m.inbox_id,m.user_id,?,? FROM mcp_connectors c
          JOIN mcp_eligible_members m ON m.domain_id=c.domain_id
-         WHERE c.id=? AND m.inbox_id=? AND m.user_id=?
+         WHERE c.id=? AND c.auth_mode='token' AND m.inbox_id=? AND m.user_id=?
          ON CONFLICT(connector_id,inbox_id,user_id) DO NOTHING",
     )
     .bind(&id)
@@ -245,19 +266,20 @@ async fn revoke_token(
     Ok(Json(json!({"revoked":true})))
 }
 
-pub async fn authenticate(state: &SharedState, raw: &str) -> AppResult<String> {
-    let id: String = sqlx::query_scalar("SELECT id FROM mcp_connectors WHERE key_hash=?")
-        .bind(sha256_hex(raw))
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::unauthorized("Invalid or revoked connector"))?;
+pub async fn authenticate(state: &SharedState, raw: &str) -> AppResult<(String, bool)> {
+    let (id, mode): (String, String) =
+        sqlx::query_as("SELECT id,auth_mode FROM mcp_connectors WHERE key_hash=?")
+            .bind(sha256_hex(raw))
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::unauthorized("Invalid or revoked connector"))?;
     if !state.allow(&format!("mcp:{id}"), state.cfg.api_key_rpm, 60) {
         return Err(AppError::too_many_requests(
             "MCP connector request limit exceeded",
             60,
         ));
     }
-    Ok(id)
+    Ok((id, mode == "signed"))
 }
 
 #[derive(sqlx::FromRow)]

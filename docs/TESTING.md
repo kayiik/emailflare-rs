@@ -161,6 +161,13 @@ direct member keys and shared connectors. The connector tests include
 concurrent calls, two inboxes for one member, revocation and cross-inbox
 denials. No external mail delivery or live credentials are needed.
 
+`node tests/mcp-signatures.mjs` starts its own disposable server and tests the
+optional signed connector contract using Node's standard Ed25519 implementation.
+It checks the existing direct-key and token modes, public-key lifecycle,
+request binding, single-mailbox restrictions, concurrent calls and nonce replay,
+revocation, replay protection after restart and diagnostics privacy. This is
+server testing; it does not configure or certify an OpenBot client integration.
+
 ## MCP server suite
 
 `tests/mcp-server.mjs` provisions its own domain, inbox, agent user and bound

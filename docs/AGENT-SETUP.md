@@ -48,6 +48,12 @@ per inbox and member. The connector key goes in the protected header.
 Tool arguments can be visible to your model provider, so only use this
 mode if that is acceptable.
 
+EmailFlare also supports an opt-in [signed connector](API.md#signed-shared-connectors)
+for callers that can produce a short-lived Ed25519 proof for each tool call.
+Public keys are registered through the admin API for one member and mailbox.
+Existing account-key and mailbox-token configurations continue working.
+Client signing and harness configuration are separate setup decisions.
+
 For the local client, use these environment variables:
 
 ```bash
