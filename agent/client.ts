@@ -276,7 +276,9 @@ export class EmailflareClient {
   constructor(options: ClientOptions) {
     if (!options.baseUrl) throw new Error("baseUrl is required");
     if (!options.token) throw new Error("token is required");
-    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    let baseUrl = options.baseUrl;
+    while (baseUrl.endsWith("/")) baseUrl = baseUrl.slice(0, -1);
+    this.baseUrl = baseUrl;
     this.#token = options.token;
     this.#fetch = options.fetch ?? globalThis.fetch;
     if (!this.#fetch) throw new Error("no fetch implementation available");
