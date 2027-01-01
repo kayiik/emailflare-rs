@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+- Optional signed authentication for shared MCP connectors: short-lived Ed25519 proofs replace reusable mailbox tokens for connectors created with `authMode: "signed"` ([#35](https://github.com/kayiik/emailflare-rs/pull/35)).
+- GitHub Actions are pinned to full commit SHAs and Dependabot is configured for Cargo, npm and GitHub Actions updates ([#37](https://github.com/kayiik/emailflare-rs/pull/37)).
 
 ## [0.3.0] - 2026-12-13
 
