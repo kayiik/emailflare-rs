@@ -65,35 +65,22 @@ export function formatBytes(bytes: number): string {
 	return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const ENTITIES: Record<string, string> = {
-	amp: "&",
-	lt: "<",
-	gt: ">",
-	quot: '"',
-	apos: "'",
-	nbsp: " ",
-	zwnj: "",
-	hellip: "…",
-	ndash: "–",
-	mdash: "—",
-};
-
 /** Best-effort plain text from an HTML body, for previews and the Plain view of HTML-only mail. */
 export function htmlToText(html: string | null | undefined): string {
 	if (!html) return "";
-	return html
-		.replace(/<(head|style|script|title)\b[\s\S]*?<\/\1>/gi, "")
-		.replace(/<!--[\s\S]*?-->/g, "")
-		.replace(/<(br|\/p|\/div|\/tr|\/li|\/h[1-6]|\/table)\b[^>]*>/gi, "\n")
-		.replace(/<[^>]+>/g, "")
-		.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, entity: string) => {
-			if (entity[0] === "#") {
-				const code =
-					entity[1].toLowerCase() === "x" ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
-				return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
-			}
-			return ENTITIES[entity.toLowerCase()] ?? match;
-		})
+	// Parse with the browser's HTML parser instead of stripping tags with
+	// regular expressions: the parser handles malformed markup, decodes
+	// entities itself, and cannot be defeated by nested or partial tags.
+	const doc = new DOMParser().parseFromString(html, "text/html");
+	doc.querySelectorAll("script, style, head, title").forEach((el) => el.remove());
+	// Keep the line structure the old tag stripping produced: line breaks
+	// and block-level elements become newlines in the extracted text.
+	doc.querySelectorAll("br").forEach((el) => el.replaceWith("\n"));
+	doc
+		.querySelectorAll("p, div, tr, li, h1, h2, h3, h4, h5, h6, table, blockquote, pre")
+		.forEach((el) => el.append("\n"));
+	const text = doc.body?.textContent ?? "";
+	return text
 		.replace(/[ \t\u00a0]+/g, " ")
 		.replace(/ ?\n ?/g, "\n")
 		.replace(/\n{3,}/g, "\n\n")
