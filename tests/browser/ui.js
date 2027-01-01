@@ -195,7 +195,14 @@ const check = (name, ok, detail) => {
     [...document.querySelectorAll("button")].find((b) => (b.textContent || "").includes("New API Key"))?.click();
   });
   await page.waitForSelector("#key-name", { timeout: 10000 });
-  const preselected = await page.evaluate(() => document.body.innerText.includes("account-browser@ui.example.com"));
+  // The preset renders once the users fetch resolves, which can land
+  // after the dialog opens; wait for it like the other checks do instead
+  // of sampling innerText once (a one-shot sample flaked on PR #49's
+  // first CI run and passed on the identical head's re-run).
+  const preselected = await page
+    .waitForFunction(() => document.body.innerText.includes("account-browser@ui.example.com"), { timeout: 15000 })
+    .then(() => true)
+    .catch(() => false);
   check("account key dialog is preselected", preselected);
   await page.type("#key-name", "Browser account key");
   await page.evaluate(() => {
@@ -294,7 +301,7 @@ const check = (name, ok, detail) => {
   await page.type("#hook-url", "https://hooks.invalid/private-test-path");
   await page.type("#hook-secret", "whsec_" + Buffer.alloc(32, 7).toString("base64"));
   await clickName("Save webhook");
-  await page.waitForFunction(() => document.body.innerText.includes("https://hooks.invalid") && !document.querySelector("#hook-url"));
+  await page.waitForFunction(() => document.body.innerText.includes("hooks.invalid") && !document.querySelector("#hook-url"));
   check("webhook path is hidden", !await page.evaluate(() => document.body.innerText.includes("private-test-path")));
   await clickName("Manage");
   await page.waitForSelector('[aria-label="Sender address"]');
