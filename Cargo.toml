@@ -23,7 +23,7 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 hmac = "0.12"
 jsonwebtoken = "9"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
-mail-parser = "0.9"
+mail-parser = "1.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 anyhow = "1"
 tracing = "0.1"
